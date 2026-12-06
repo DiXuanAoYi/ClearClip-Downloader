@@ -151,9 +151,12 @@ function chosen() {
 
 function updateBar() {
   const n = picked.size
+  const imgCount = chosen().filter((x) => x.kind === 'image').length
   $('sendSel').textContent = n ? `发送所选（${n}）` : '发送所选'
   $('sendSel').disabled = !n
   $('copyUrls').disabled = !n
+  $('stitchSel').textContent = imgCount >= 2 ? `拼接图片（${imgCount}）` : '拼接图片'
+  $('stitchSel').disabled = imgCount < 2
   $('searchOne').disabled = !(n === 1 && chosen()[0]?.kind === 'image')
   $('aiName').disabled = !n
   refreshNames()
@@ -290,26 +293,50 @@ async function saveViewer() {
   const r = await chrome_send({ type: 'cc-save', url: it.url, referrer: data.page })
   $('vMsg').textContent = r.ok ? '已保存' : r.error || '保存失败'
 }
+/** 通过后台代取图片（绕过跨域限制），返回 Blob；data:/blob: 地址直接本地读取。 */
+async function fetchImageBlob(url, referrer = '') {
+  if (/^(data|blob):/i.test(String(url || ''))) return await (await fetch(url)).blob()
+  const r = await chrome_send({ type: 'cc-fetch-image', url, referrer })
+  if (r.ok && r.dataUrl) return await (await fetch(r.dataUrl)).blob()
+  // 后台失败时再试一次直接 fetch（极少数允许 CORS 的地址）
+  const direct = await fetch(url)
+  if (!direct.ok) throw new Error(r.error || `HTTP ${direct.status}`)
+  return await direct.blob()
+}
+globalThis.ccOvFetchBlob = fetchImageBlob
+
 async function copyViewerImage() {
   const it = vList[vIdx]
+  if (!it) return
   try {
-    const blob = await (await fetch(it.url)).blob()
-    const png = blob.type === 'image/png' ? blob : await new Promise((ok) => {
+    $('vMsg').textContent = '正在准备图片…'
+    const blob = await fetchImageBlob(it.url, data.page)
+    const png = blob.type === 'image/png' ? blob : await new Promise((ok, fail) => {
+      const objUrl = URL.createObjectURL(blob)
       const img = new Image()
-      img.crossOrigin = 'anonymous'
       img.onload = () => {
-        const c = document.createElement('canvas')
-        c.width = img.naturalWidth
-        c.height = img.naturalHeight
-        c.getContext('2d').drawImage(img, 0, 0)
-        c.toBlob(ok, 'image/png')
+        try {
+          const c = document.createElement('canvas')
+          c.width = img.naturalWidth
+          c.height = img.naturalHeight
+          c.getContext('2d').drawImage(img, 0, 0)
+          c.toBlob((b) => (b ? ok(b) : fail(new Error('编码失败'))), 'image/png')
+        } catch (e) {
+          fail(e)
+        } finally {
+          URL.revokeObjectURL(objUrl)
+        }
       }
-      img.src = URL.createObjectURL(blob)
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl)
+        fail(new Error('图片解码失败'))
+      }
+      img.src = objUrl
     })
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
     $('vMsg').textContent = '已复制图片'
-  } catch {
-    $('vMsg').textContent = '这张图不能复制（跨域限制），可以用“复制地址”'
+  } catch (e) {
+    $('vMsg').textContent = `无法复制图片（${e?.message || '跨域或权限限制'}），可以用“复制地址”`
   }
 }
 document.addEventListener('keydown', (e) => {
@@ -421,6 +448,13 @@ $('copyUrls').onclick = async () => {
   } catch {
     msg('复制失败', 'err')
   }
+}
+$('stitchSel').onclick = () => {
+  const list = chosen().filter((x) => x.kind === 'image')
+  if (list.length < 2) return msg('请至少勾选 2 张图片后再拼接', 'err')
+  const names = namesFor(list)
+  const items = list.map((x, i) => ({ ...x, name: names[i] || '' }))
+  globalThis.ccCollageUI?.open(items, { page: data.page, title: data.title })
 }
 $('searchOne').onclick = async () => {
   const it = chosen()[0]

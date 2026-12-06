@@ -46,6 +46,8 @@ const HANDLERS = {
   },
   // 总览：探测图片的真实格式和大小
   'cc-probe-media': async (m) => ({ ...(await probeMedia(String(m.url), String(m.referrer || ''))) }),
+  // 总览 / 拼图工作台：后台代取图片字节流（绕过跨域限制）
+  'cc-fetch-image': async (m) => ({ ...(await fetchImageData(String(m.url), String(m.referrer || ''))) }),
   'cc-search': async (m) => {
     await searchImage(m.url, m.engine)
     return {}

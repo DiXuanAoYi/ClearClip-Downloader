@@ -139,6 +139,7 @@ pub async fn save_settings(app: AppHandle, state: St<'_>, settings: Settings, ba
     if old.shortcut != s.shortcut
         || old.security.panic_shortcut != s.security.panic_shortcut
         || old.writing.hotkey != s.writing.hotkey
+        || old.selbar.hotkey != s.selbar.hotkey
         || old.shot_hotkey != s.shot_hotkey
         || old.live.hotkey != s.live.hotkey
         || old.live.hotkey_pick != s.live.hotkey_pick
@@ -184,13 +185,15 @@ pub fn apply_shortcut(app: &AppHandle, shortcut: &str) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let s = app.try_state::<Arc<AppState>>().map(|st| st.settings_raw());
-    let (panic, write, shot) = s.as_ref().map(|s| (s.security.panic_shortcut.clone(), s.writing.hotkey.clone(), s.shot_hotkey.clone())).unwrap_or_default();
+    let (panic, write, selbar_hk, shot) =
+        s.as_ref().map(|s| (s.security.panic_shortcut.clone(), s.writing.hotkey.clone(), s.selbar.hotkey.clone(), s.shot_hotkey.clone())).unwrap_or_default();
     let lv = s.as_ref().map(|s| s.live.clone()).unwrap_or_default();
     let mut errors = vec![];
     for (what, sc) in [
         ("快捷键", shortcut.trim()),
         ("老板键", panic.trim()),
         ("写作快捷键", write.trim()),
+        ("全局划词快捷键", selbar_hk.trim()),
         ("截图翻译快捷键", shot.trim()),
         ("屏幕翻译 开始/停止 快捷键", lv.hotkey.as_str()),
         ("屏幕翻译 重新框选 快捷键", lv.hotkey_pick.as_str()),

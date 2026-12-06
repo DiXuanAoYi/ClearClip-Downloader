@@ -11,6 +11,8 @@
     .bar { display: flex; gap: 2px; align-items: center; background: #0b1424; border: 1px solid #2c4366; border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px #0006; }
     .bar button { background: transparent; color: #fff; border: 0; font-weight: 500; padding: 4px 9px; border-radius: 7px; white-space: nowrap; }
     .bar button:hover { background: #ffffff26; }
+    .bar button.copy-btn { color: #ffb547; font-weight: 600; }
+    .bar button.copy-btn:hover { background: #ffb54728; }
     .bar .sep { width: 1px; align-self: stretch; background: #ffffff33; margin: 4px 2px; }
     .bar .sw { width: 16px; height: 16px; border-radius: 50%; padding: 0; margin: 0 2px; border: 2px solid #ffffff55; }
     .bar .sw:hover { border-color: #fff; background-clip: padding-box; }
@@ -33,7 +35,34 @@
   let ui = null
   const uiRoot = () => (ui ||= mount(CSS))
 
-  const st = { bar: null, card: null, menu: null, text: '', sentence: '', rect: null, range: null, job: 0 }
+  const st = { bar: null, card: null, menu: null, text: '', rawText: '', sentence: '', rect: null, range: null, job: 0, speaking: false }
+
+  /** 可靠复制：优先 Clipboard API，非 HTTPS 或受限环境下自动降级到 execCommand。 */
+  async function copyText(str) {
+    const t = String(str ?? '')
+    if (!t) return false
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(t)
+        return true
+      }
+    } catch {
+      /* 降级到 execCommand */
+    }
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = t
+      ta.setAttribute('readonly', '')
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      ta.remove()
+      return !!ok
+    } catch {
+      return false
+    }
+  }
 
   const close = (what = 'all') => {
     if (what === 'all' || what === 'bar') (st.bar?.remove(), (st.bar = null))
@@ -183,7 +212,11 @@
     )
     st.menu = h('div', { class: 'layer bar' },
       ...swatches, h('span', { class: 'sep' }),
-      h('button', { text: '复制', onclick: () => (navigator.clipboard?.writeText(text), close()) }),
+      h('button', { text: '复制', onclick: async () => {
+        const ok = await copyText(text)
+        toast(uiRoot(), ok ? '已复制' : '复制失败', !ok, 1400)
+        close()
+      } }),
       h('button', { text: '取消高亮', onclick: async () => {
         unpaint(id)
         const all = await hlStore.all()
@@ -225,7 +258,10 @@
     }
     try {
       await run(set, bodyEl)
-      const copyBtn = h('button', { class: 'sec', text: '复制', onclick: () => navigator.clipboard?.writeText(out).then(() => (copyBtn.textContent = '已复制'), () => (copyBtn.textContent = '复制失败')) })
+      const copyBtn = h('button', { class: 'sec', text: '复制', onclick: async () => {
+        const ok = await copyText(out)
+        copyBtn.textContent = ok ? '已复制' : '复制失败'
+      } })
       ft.append(copyBtn,
         h('button', { class: 'sec', text: '存为笔记', onclick: async () => {
           const r = await send({ type: 'cc-note', text: `${st.text}\n\n${title}：\n${out}\n\n来源：${document.title}\n${location.href}` })
@@ -278,16 +314,31 @@
     })
   }
 
+  const doCopy = async () => {
+    const ok = await copyText(st.rawText || st.text)
+    toast(uiRoot(), ok ? '已复制' : '复制失败', !ok, 1400)
+    close('bar')
+    close('menu')
+  }
+
   const doSpeak = () => {
     try {
+      if (st.speaking || speechSynthesis.speaking) {
+        speechSynthesis.cancel()
+        st.speaking = false
+        toast(uiRoot(), '已停止朗读', false, 1400)
+        return
+      }
       speechSynthesis.cancel()
       const u = new SpeechSynthesisUtterance(st.text.slice(0, 2000))
       u.lang = SEL.speechLang(st.text)
+      u.onend = () => { st.speaking = false }
+      u.onerror = () => { st.speaking = false }
+      st.speaking = true
       speechSynthesis.speak(u)
       toast(uiRoot(), `正在朗读（${u.lang}），再点一次停止`, false, 1800)
-      st.speaking = !st.speaking
-      if (!st.speaking) speechSynthesis.cancel()
     } catch {
+      st.speaking = false
       toast(uiRoot(), '这个浏览器不能朗读', true)
     }
   }
@@ -327,18 +378,21 @@
 
   function showBar() {
     const sel = getSelection()
-    const text = String(sel || '').replace(/\s+/g, ' ').trim()
+    const raw = String(sel || '')
+    const text = raw.replace(/\s+/g, ' ').trim()
     if (!sel?.rangeCount || text.length < 2 || text.length > 4000) return
     const el = sel.anchorNode?.nodeType === Node.TEXT_NODE ? sel.anchorNode.parentElement : sel.anchorNode
     if (el?.closest?.('input,textarea,[contenteditable="true"],[contenteditable=""]')) return
     const range = sel.getRangeAt(0)
     const rect = range.getBoundingClientRect()
     if (!rect.width && !rect.height) return
-    Object.assign(st, { text, sentence: sentenceAround(sel), rect, range: range.cloneRange() })
+    Object.assign(st, { text, rawText: SEL.cleanCopyText(raw) || text, sentence: sentenceAround(sel), rect, range: range.cloneRange() })
     close()
     const swatches = SEL.COLORS.map((c) => h('button', { class: 'sw', title: `高亮：${c.name}`, 'aria-label': `高亮 ${c.name}`, style: `background:${c.bg}`, onmousedown: (e) => e.preventDefault(), onclick: () => highlight(c.id) }))
-    const mk = (label, fn, title) => h('button', { text: label, title, onmousedown: (e) => e.preventDefault(), onclick: fn })
+    const mk = (label, fn, title, cls) => h('button', { class: cls || undefined, text: label, title, onmousedown: (e) => e.preventDefault(), onclick: fn })
     st.bar = h('div', { class: 'layer bar' },
+      mk('复制', doCopy, '复制选中的文字（保留原有换行）', 'copy-btn'),
+      h('span', { class: 'sep' }),
       mk('翻译', doTranslate, '翻译选中的文字'),
       mk('释义', doDefine, SEL.isWord(text) ? '查词典，并可加入生词本' : '用一两句话解释'),
       mk('朗读', doSpeak, '朗读选中的文字（再点停止）'),
@@ -347,29 +401,33 @@
       h('span', { class: 'sep' }), ...swatches,
       mk('⋯', () => moreMenu(), '更多'))
     uiRoot().add(st.bar)
-    place(st.bar, rect, 380, 6)
+    place(st.bar, rect, 430, 6)
   }
 
   function moreMenu() {
     close('menu')
     const m = h('div', { class: 'layer menu2' },
-      h('button', { text: '复制', onclick: () => (navigator.clipboard?.writeText(st.text), close()) }),
+      h('button', { text: '复制（带来源链接）', onclick: async () => {
+        const ok = await copyText(SEL.formatWithSource(st.rawText || st.text, { title: document.title, url: location.href }))
+        toast(uiRoot(), ok ? '已复制（含来源）' : '复制失败', !ok, 1400)
+        close()
+      } }),
       h('button', { text: '存进清影摘录', onclick: async () => {
-        const r = await send({ type: 'cc-note', text: `${st.text}\n\n来源：${document.title}\n${location.href}` })
+        const r = await send({ type: 'cc-note', text: `${st.rawText || st.text}\n\n来源：${document.title}\n${location.href}` })
         toast(uiRoot(), r.ok ? '已存进清影的摘录' : r.error || '保存失败', !r.ok)
         close()
       } }),
       h('button', { text: '本页高亮 → 复制 Markdown', onclick: async () => {
         const list = (await hlStore.all())[SEL.pageKey(location.href)] || []
         if (!list.length) return toast(uiRoot(), '这个页面还没有高亮', true)
-        await navigator.clipboard?.writeText(SEL.toMarkdown(list, { title: document.title, url: location.href }))
-        toast(uiRoot(), `已复制 ${list.length} 条高亮`)
+        const ok = await copyText(SEL.toMarkdown(list, { title: document.title, url: location.href }))
+        toast(uiRoot(), ok ? `已复制 ${list.length} 条高亮` : '复制失败', !ok)
         close()
       } }),
       h('button', { text: '管理全部高亮…', onclick: () => (send({ type: 'cc-open-highlights' }), close()) }))
     st.menu = m
     uiRoot().add(m)
-    place(m, st.bar ? st.bar.getBoundingClientRect() : st.rect, 160, 4)
+    place(m, st.bar ? st.bar.getBoundingClientRect() : st.rect, 180, 4)
   }
 
   document.addEventListener('mouseup', (e) => {

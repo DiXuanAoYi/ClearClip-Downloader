@@ -80,6 +80,7 @@ pub mod scrcap;
 pub mod secret;
 pub mod security;
 pub mod security_cmds;
+pub mod selbar;
 pub mod settings;
 pub mod shotwin;
 pub mod stt_cloud;
@@ -325,6 +326,7 @@ pub fn run() {
                         let parse = |s: &str| s.trim().parse::<tauri_plugin_global_shortcut::Shortcut>().ok();
                         let panic = st.as_ref().and_then(|s| parse(&s.security.panic_shortcut));
                         let write = st.as_ref().and_then(|s| parse(&s.writing.hotkey));
+                        let selbar_hk = st.as_ref().and_then(|s| parse(&s.selbar.hotkey));
                         let shot = st.as_ref().and_then(|s| parse(&s.shot_hotkey));
                         let live = |pick: fn(&settings::LiveSettings) -> &str| st.as_ref().and_then(|s| parse(pick(&s.live)));
                         let sc = Some(*shortcut);
@@ -334,6 +336,8 @@ pub fn run() {
                             shotwin::hotkey(app);
                         } else if write == sc {
                             writeassist::hotkey(app);
+                        } else if selbar_hk == sc {
+                            selbar::hotkey(app);
                         } else if live(|l| &l.hotkey) == sc {
                             livetr::hotkey(app, "toggle");
                         } else if live(|l| &l.hotkey_pick) == sc {
@@ -515,6 +519,7 @@ pub fn run() {
 
             tray::create(&handle)?;
             writebadge::start(&handle);
+            selbar::start(&handle);
             tray::spawn_speed_ticker(&handle);
             commands::apply_shortcut(&handle, &settings.shortcut);
             clipboard::start_watcher(handle.clone());
@@ -929,6 +934,14 @@ pub fn run() {
             writeassist::write_relation,
             writeassist::write_open_settings,
             writeassist::write_pause,
+            selbar::selbar_state,
+            selbar::selbar_copy,
+            selbar::selbar_resolve,
+            selbar::selbar_excerpt,
+            selbar::selbar_write,
+            selbar::selbar_hide,
+            selbar::selbar_fit,
+            selbar::selbar_off_app,
             commands::open_login,
             commands::save_login_cookies,
             commands::check_update,

@@ -59,4 +59,15 @@ const plain = (v) => JSON.parse(JSON.stringify(v))
   const many = { 'https://a.test/': Array.from({ length: 250 }, (_, i) => ({ id: String(i), text: 't', created: i })) }
   assert.equal(S.prune(many)['https://a.test/'].length, 200)
 }
+
+// ---- 复制原文整理与带来源格式
+{
+  assert.equal(S.cleanCopyText('\r\n  第一行\r\n  第二行\n\n'), '  第一行\n  第二行')
+  assert.equal(S.cleanCopyText('   \n\t  '), '')
+  assert.equal(
+    S.formatWithSource('line1\nline2', { title: '标题', url: 'https://example.com' }),
+    'line1\nline2\n\n来源：标题\nhttps://example.com',
+  )
+  assert.equal(S.formatWithSource('only', {}), 'only')
+}
 console.log('extension-selbar: ok')

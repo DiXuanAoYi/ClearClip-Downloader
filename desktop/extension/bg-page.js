@@ -150,6 +150,34 @@ async function probeMedia(url, referrer = '') {
   return out
 }
 
+/** 后台代取图片（带 Cookie 和 Referer，绕过扩展页直连 fetch 的 CORS 限制），返回 data URL，单张上限 25 MB。 */
+async function fetchImageData(url, referrer = '') {
+  if (!/^https?:/i.test(String(url || ''))) throw new Error('不支持的图片地址')
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), 20000)
+  try {
+    const r = await fetch(url, {
+      signal: ctl.signal,
+      credentials: 'include',
+      referrer: referrer || undefined,
+      referrerPolicy: 'no-referrer-when-downgrade',
+    })
+    if (!r.ok) throw new Error(`图片拉取失败（HTTP ${r.status}）`)
+    const buf = await r.arrayBuffer()
+    if (!buf.byteLength) throw new Error('图片内容为空')
+    if (buf.byteLength > 25 * 1024 * 1024) throw new Error('图片超过 25 MB，暂不支持直接拉取')
+    const bytes = new Uint8Array(buf)
+    const ext = ccSniff.sniffExt(bytes.slice(0, 600))
+    const rawMime = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+    const mime = (ext && ccSniff.MIME[ext]) || (rawMime.startsWith('image/') ? rawMime : 'image/png')
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return { dataUrl: `data:${mime};base64,${btoa(bin)}`, mime, size: buf.byteLength }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * 选集：打开这一集的页面（后台标签页、静音），等它播放起来、扩展嗅探到视频流后取下流地址并关掉标签页。
  * 最多等 25 秒；没识别到返回 null。

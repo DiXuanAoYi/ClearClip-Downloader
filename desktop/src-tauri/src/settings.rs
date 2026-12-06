@@ -350,6 +350,8 @@ pub struct Settings {
     pub security: SecuritySettings,
     /// 写作浮窗（桌面端入口）
     pub writing: WritingSettings,
+    /// 全局划词浮窗（桌面端，不限于浏览器）
+    pub selbar: SelbarSettings,
     /// 实时屏幕翻译
     pub live: LiveSettings,
     /// 已完成首次使用引导（升级前就在使用的用户不再弹出）
@@ -567,6 +569,41 @@ pub struct WritingSettings {
     pub memory_notes: String,
     /// 记忆：以前采用并写回去的写法（最近的在后）
     pub memory_samples: Vec<MemSample>,
+}
+
+/// 全局划词浮窗设置（桌面端）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SelbarSettings {
+    /// 总开关：Windows 下鼠标拖选或双击选中文字后自动弹出划词浮窗
+    pub enabled: bool,
+    /// 增强取词：控件不支持 UIA 时，自动借用剪贴板尝试取词（自动排除终端程序）
+    pub auto_copy_fallback: bool,
+    /// 全局快捷键兜底（非 Windows 或手动呼出）；留空不启用
+    pub hotkey: String,
+    /// 不在这些程序里出现（进程名，小写，如 `code.exe`）
+    pub off_apps: Vec<String>,
+}
+
+impl Default for SelbarSettings {
+    fn default() -> Self {
+        SelbarSettings { enabled: true, auto_copy_fallback: false, hotkey: String::new(), off_apps: vec![] }
+    }
+}
+
+impl SelbarSettings {
+    pub fn app_off(&self, exe: &str) -> bool {
+        let e = exe.trim().to_lowercase();
+        !e.is_empty() && self.off_apps.iter().any(|x| x.eq_ignore_ascii_case(&e))
+    }
+
+    pub fn sanitize(&mut self) {
+        self.hotkey = self.hotkey.trim().chars().take(40).collect();
+        self.off_apps = self.off_apps.iter().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s.len() <= 80).collect();
+        self.off_apps.sort();
+        self.off_apps.dedup();
+        self.off_apps.truncate(200);
+    }
 }
 
 /// 记忆里的一条：采用过的一段文字和它写在哪个程序里。
@@ -1406,6 +1443,7 @@ impl Default for Settings {
             metered_mode: false,
             security: SecuritySettings::default(),
             writing: WritingSettings::default(),
+            selbar: SelbarSettings::default(),
             live: LiveSettings::default(),
             onboarded: false,
             language: "zh".into(),
@@ -1552,6 +1590,7 @@ impl Settings {
         self.security.panic_shortcut = self.security.panic_shortcut.trim().to_string();
         self.shot_hotkey = self.shot_hotkey.trim().to_string();
         self.writing.sanitize();
+        self.selbar.sanitize();
         self.live.sanitize();
         self.max_size_mb = self.max_size_mb.min(1_000_000);
         self.library.trash_keep_days = self.library.trash_keep_days.min(3650);

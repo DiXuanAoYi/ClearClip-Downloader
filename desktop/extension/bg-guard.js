@@ -92,6 +92,7 @@ const ccGuard = (() => {
     'cc-engines': { needTab: true },
     'cc-save': { needTab: true, fields: { url: req(S(LIMITS.URL)), referrer: S(LIMITS.URL) } },
     'cc-probe-media': { fields: { url: req(S(LIMITS.URL)), referrer: S(LIMITS.URL) } },
+    'cc-fetch-image': { fields: { url: req(S(LIMITS.URL)), referrer: S(LIMITS.URL) } },
     'cc-search': { fields: { url: req(S(LIMITS.URL)), engine: SN(16) } },
     'cc-page-save': { fields: { action: req(S(32)), tabId: req(N()) } },
     'cc-shot': { needTab: true, fields: { rect: req(RECT), vw: N() } },
