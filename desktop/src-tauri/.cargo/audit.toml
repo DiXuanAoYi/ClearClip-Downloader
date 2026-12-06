@@ -9,4 +9,12 @@ ignore = [
   "RUSTSEC-2026-0293",
   # rsa 的 Marvin 时序侧信道：来自 SFTP 用的 russh，需要攻击者能精确测量本机的计时；上游还没有修复版本。
   "RUSTSEC-2023-0071",
+  # chrono 标记为不再维护（非安全漏洞）；待后续专项迁移到 jiff/time。
+  "RUSTSEC-2026-0543",
+  # url 2.5.8 在嵌套 blob: URL 上调 Url::origin() 栈溢出；本程序不调用 Url::origin() 处理不可信 blob 链接。
+  "RUSTSEC-2026-0592",
+  # cookie 0.18.2 仅影响 fork() 后写加密私有 cookie 的程序；桌面端不使用 fork 和私有加密 cookie。
+  "RUSTSEC-2026-0594",
+  # curve25519-dalek 5.0.0 仅影响 AVX-512 后端；本程序未启用 AVX-512 特性，待上游 russh 升级后移除。
+  "RUSTSEC-2026-0620",
 ]
