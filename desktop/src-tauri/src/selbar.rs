@@ -583,7 +583,8 @@ mod win {
                         continue;
                     }
 
-                    let payload = SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+                    let payload =
+                        SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
                     {
                         let mut s = lock(&STATE);
                         s.payload = Some(payload.clone());

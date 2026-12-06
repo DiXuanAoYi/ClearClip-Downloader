@@ -223,7 +223,9 @@ pub fn classify_stderr(stderr: &str) -> AppError {
     }
     if lower.contains("requested format is not available") {
         if full_lower.contains("javascript runtime") || full_lower.contains("ejs") || full_lower.contains("n challenge") || full_lower.contains("sabr") {
-            msg.push_str("\nYouTube 新接口需要新版 yt-dlp 与 JS 运行时（Deno / Node.js）：请先在「设置 → 组件」中更新 yt-dlp，并确认系统已安装 Node.js 或 Deno 后重试。");
+            msg.push_str(
+                "\nYouTube 新接口需要新版 yt-dlp 与 JS 运行时（Deno / Node.js）：请先在「设置 → 组件」中更新 yt-dlp，并确认系统已安装 Node.js 或 Deno 后重试。",
+            );
         } else {
             msg.push_str("\n未找到可下载的音视频格式：请先在「设置 → 组件」中将 yt-dlp 更新到最新版；若已同步该网站 Cookie，也可尝试重新登录或检查视频是否仅限会员/地区。");
         }
