@@ -84,7 +84,7 @@ async function installUpdate() {
               <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.autoCopyFallback" /></template>
             </CcField>
             <CcField label="手动呼出快捷键" desc="留空不启用；在不支持自动划词的系统或程序里可手动呼出">
-              <template #default="{ id }"><HotkeyInput :id="id" v-model="form.selbar.hotkey" placeholder="点击后按快捷键，留空禁用" /></template>
+              <template #default="{ id }"><HotkeyInput :id="id" v-model="form.selbar.hotkey" label="全局划词快捷键" placeholder="点击后按快捷键，留空禁用" /></template>
             </CcField>
             <CcField v-if="form.selbar.offApps.length" label="已排除的程序" layout="col" desc="在这些程序里不自动弹出划词浮窗，点标签移除">
               <div style="display:flex;flex-wrap:wrap;gap:6px">

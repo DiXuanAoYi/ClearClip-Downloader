@@ -122,13 +122,15 @@ async function doAi(mode: 'translate' | 'explain') {
       const j = await api.writeJob(id)
       if (!j) break
       if (j.state === 'done') {
-        cardBody.value = j.result?.text || j.result?.candidates?.[0] || '（无结果）'
+        const first = j.result?.candidates?.[0]
+        const candText = typeof first === 'string' ? first : first?.text
+        cardBody.value = j.result?.text || candText || '（无结果）'
         busy.value = false
         jobId = 0
         fit()
         return
       }
-      if (j.state === 'error' || j.state === 'cancelled') {
+      if (j.state === 'error') {
         cardErr.value = true
         cardBody.value = j.error || '处理失败'
         busy.value = false
