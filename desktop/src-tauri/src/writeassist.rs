@@ -59,6 +59,21 @@ pub fn remember_target(hwnd: isize) {
 pub fn is_own_window(hwnd: isize) -> bool {
     sys::is_own_window(hwnd)
 }
+pub(crate) fn copy_selection_now() -> Copied {
+    sys::copy_selection()
+}
+pub(crate) fn activate_window(hwnd: isize) -> bool {
+    sys::activate(hwnd)
+}
+/// 从全局划词浮窗直接把已有文本送入写作窗。
+pub(crate) fn open_with_text(app: &AppHandle, text: String, hwnd: isize, exe: String) {
+    if app.try_state::<Arc<AppState>>().is_some_and(|st| crate::security::status(&st).locked) {
+        return;
+    }
+    *lock(&TARGET) = if hwnd != 0 { Some(Target { hwnd, old_text: None }) } else { None };
+    *lock(&PENDING) = Some(Pending { text, from_selection: true, app: exe, can_replace: hwnd != 0, note: String::new() });
+    show_window(app);
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

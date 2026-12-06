@@ -12,6 +12,7 @@ import type { UpdateInfo } from '../../types'
 import { LANGUAGES } from '../../i18n'
 import CcSegmented from '../ui/CcSegmented.vue'
 import CcLink from '../ui/CcLink.vue'
+import HotkeyInput from '../HotkeyInput.vue'
 
 const app = useAppStore()
 const form = defineModel<Settings>({ required: true })
@@ -73,6 +74,23 @@ async function installUpdate() {
               <template #default="{ id }"><el-switch :id="id" v-model="form.checkUpdate" /></template>
             </CcField>
             <small v-if="portable" class="mute">便携模式：设置、数据库和日志保存在程序目录下的 data 文件夹。</small>
+          </section>
+          <section v-if="form.selbar" class="group card">
+            <h3>全局划词浮窗</h3>
+            <CcField label="启用桌面全局划词浮窗" desc="Windows 下在任意程序里拖选或双击选中文字后，在光标旁弹出「复制 / 翻译 / 释义 / 朗读 / 摘录 / 写作」浮窗；已安装清影扩展的浏览器自动去重">
+              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.enabled" /></template>
+            </CcField>
+            <CcField v-if="form.selbar.enabled" label="增强取词（自动借用剪贴板）" desc="默认关闭（零副作用：非无障碍控件只在点击按钮时触发一次复制）。开启后对非终端程序自动预取选中文字，取完还原剪贴板">
+              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.autoCopyFallback" /></template>
+            </CcField>
+            <CcField label="手动呼出快捷键" desc="留空不启用；在不支持自动划词的系统或程序里可手动呼出">
+              <template #default="{ id }"><HotkeyInput :id="id" v-model="form.selbar.hotkey" placeholder="点击后按快捷键，留空禁用" /></template>
+            </CcField>
+            <CcField v-if="form.selbar.offApps.length" label="已排除的程序" layout="col" desc="在这些程序里不自动弹出划词浮窗，点标签移除">
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                <el-tag v-for="exe in form.selbar.offApps" :key="exe" closable size="small" @close="form.selbar.offApps = form.selbar.offApps.filter((x) => x !== exe)">{{ exe }}</el-tag>
+              </div>
+            </CcField>
           </section>
           <section class="group card">
             <h3>媒体库</h3>

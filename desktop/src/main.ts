@@ -20,6 +20,7 @@ const roots: Record<string, () => Promise<{ default: Component }>> = {
   '#float': () => import('./FloatApp.vue'),
   '#write': () => import('./WriteApp.vue'),
   '#wbadge': () => import('./WriteBadge.vue'),
+  '#selbar': () => import('./SelbarApp.vue'),
   '#shot': () => import('./ShotApp.vue'),
   '#shotpin': () => import('./ShotPinApp.vue'),
   '#liveov': () => import('./LiveOverlayApp.vue'),

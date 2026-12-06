@@ -1054,11 +1054,30 @@ export interface Settings {
   meteredMode: boolean
   security: SecuritySettings
   writing: WritingSettings
+  /** 全局划词浮窗（桌面端，不限于浏览器） */
+  selbar: SelbarSettings
   /** 实时屏幕翻译 */
   live: ScreenSettings
   onboarded: boolean
   language: 'zh' | 'en' | 'ja'
   floatBall: boolean
+}
+
+/** 全局划词浮窗（桌面端）设置 */
+export interface SelbarSettings {
+  enabled: boolean
+  autoCopyFallback: boolean
+  hotkey: string
+  offApps: string[]
+}
+
+/** 全局划词浮窗状态负载 */
+export interface SelbarPayload {
+  text: string
+  rawText: string
+  app: string
+  hasText: boolean
+  seq: number
 }
 
 /** 写作浮窗（桌面端入口）的设置 */

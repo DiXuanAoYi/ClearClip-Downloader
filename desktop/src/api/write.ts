@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
+  SelbarPayload,
   WritePersona,
   WriteJob,
   WritePending,
@@ -32,4 +33,13 @@ export const writeApi = {
   writeBadgeClick: () => invoke<void>('write_badge_click'),
   writeClose: () => invoke<void>('write_close'),
   writePause: (minutes: number) => invoke<void>('write_pause', { minutes }),
+  selbarState: () => invoke<SelbarPayload | null>('selbar_state'),
+  selbarCopy: () => invoke<boolean>('selbar_copy'),
+  selbarResolve: () => invoke<string>('selbar_resolve'),
+  selbarExcerpt: () => invoke<boolean>('selbar_excerpt'),
+  selbarWrite: () => invoke<boolean>('selbar_write'),
+  selbarHide: () => invoke<void>('selbar_hide'),
+  selbarFit: (w: number, h: number) => invoke<void>('selbar_fit', { w, h }),
+  selbarOffApp: () => invoke<string>('selbar_off_app'),
+  onSelbarShow: (cb: (p: SelbarPayload) => void): Promise<UnlistenFn> => listen<SelbarPayload>('selbar://show', (e) => cb(e.payload)),
 }

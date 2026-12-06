@@ -135,7 +135,7 @@ pub const LOCKED_ALLOWED: &[&str] = &[
 /// 锁定时要收起的辅助窗口：迷你窗、悬浮窗、截图翻译（含钉图）、写作窗与浮标、屏幕翻译的覆盖层 / 字幕条 / 取景框。
 /// 主窗口不在其中。解锁后悬浮窗按设置恢复，迷你窗在下一条剪贴板链接时再出现，其余由用户重新触发。
 pub fn closes_when_locked(label: &str) -> bool {
-    matches!(label, "mini" | "float" | "shot" | "write" | "wbadge" | "live-overlay" | "live-subbar" | "live-pick") || label.starts_with("shotpin")
+    matches!(label, "mini" | "float" | "shot" | "write" | "wbadge" | "selbar" | "live-overlay" | "live-subbar" | "live-pick") || label.starts_with("shotpin")
 }
 
 /// 命令名在锁定时是否放行（Tauri 插件命令 `plugin:` 不经过应用命令表，不受这里管）。
@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn lock_closes_aux_windows_but_not_main() {
-        for l in ["mini", "float", "shot", "shotpin3", "write", "wbadge", "live-overlay", "live-subbar", "live-pick"] {
+        for l in ["mini", "float", "shot", "shotpin3", "write", "wbadge", "selbar", "live-overlay", "live-subbar", "live-pick"] {
             assert!(closes_when_locked(l), "{l}");
         }
         for l in ["main", "login", "preview"] {

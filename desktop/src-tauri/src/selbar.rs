@@ -1,0 +1,652 @@
+//! 全局划词浮窗（桌面端，不限于浏览器）：
+//!
+//! Windows 上通过低级鼠标钩子监听左键拖选（移动 ≥ 8px）或双击抬起：
+//! 1. 先按规则过滤（自身窗口、全屏应用、用户黑名单、以及浏览器扩展 `ext_covers()` 已覆盖的浏览器）；
+//! 2. 优先用 Windows UI Automation (`IUIAutomationTextPattern::GetSelection`) 无感取词，不碰剪贴板；
+//! 3. 控件不支持 UIA 时：默认采用“零副作用模式”（不偷偷发 Ctrl+C，只在用户点击「复制 / 翻译 / 摘录 / 写作」时向原窗口发一次 Ctrl+C）；
+//!    用户若在设置里开启“增强取词”，则对非终端程序自动借用剪贴板取词并还原；
+//! 4. 弹出透明置顶无焦点小窗（`WS_EX_NOACTIVATE`），点「复制」时写入 `clipboard_ignore` 避免误触下载迷你窗。
+//!
+//! 纯逻辑（触发判断、终端名单、坐标避让、原文整理）在跨平台部分，Linux/Windows 上都能跑单元测试。
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+use crate::error::{AppError, AppResult};
+use crate::settings::SelbarSettings;
+use crate::writeassist::Copied;
+use crate::AppState;
+
+pub const LABEL: &str = "selbar";
+pub const EVT_SHOW: &str = "selbar://show";
+
+/// 内置终端程序名单：开启“增强自动取词”时也绝不自动向终端发 Ctrl+C（会发 SIGINT 中断命令）。
+const TERMINAL_EXES: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "windowsterminal.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "mintty.exe",
+    "conhost.exe",
+    "hyper.exe",
+    "tabby.exe",
+    "wt.exe",
+];
+
+pub fn is_terminal_exe(exe: &str) -> bool {
+    let e = exe.trim().to_lowercase();
+    !e.is_empty() && TERMINAL_EXES.iter().any(|t| *t == e)
+}
+
+#[derive(Debug, Clone)]
+pub struct TriggerCtx {
+    pub exe: String,
+    pub own: bool,
+    pub fullscreen: bool,
+    pub locked: bool,
+    pub drag_dist_sq: i64,
+    pub double_click: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    Disabled,
+    Locked,
+    Own,
+    Fullscreen,
+    OffApp,
+    Extension,
+    GestureTooSmall,
+}
+
+/// 判断这次鼠标抬起是否应该触发全局划词浮窗。
+pub fn should_trigger(ctx: &TriggerCtx, cfg: &SelbarSettings, now: i64) -> Result<(), Skip> {
+    if !cfg.enabled {
+        return Err(Skip::Disabled);
+    }
+    if ctx.locked {
+        return Err(Skip::Locked);
+    }
+    if ctx.own {
+        return Err(Skip::Own);
+    }
+    if ctx.fullscreen {
+        return Err(Skip::Fullscreen);
+    }
+    if cfg.app_off(&ctx.exe) {
+        return Err(Skip::OffApp);
+    }
+    if crate::writebadge::ext_covers(&ctx.exe, now) {
+        return Err(Skip::Extension);
+    }
+    if !ctx.double_click && ctx.drag_dist_sq < 64 {
+        return Err(Skip::GestureTooSmall);
+    }
+    Ok(())
+}
+
+/// 浮窗位置：优先放在光标上方 12px，顶部放不下时改放下方 14px，始终限制在工作区内。
+pub fn place_bar(cursor: (i32, i32), size: (i32, i32), area: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (ax, ay, aw, ah) = area;
+    let x = (cursor.0 - size.0 / 2).min(ax + aw - size.0 - 8).max(ax + 8);
+    let above = cursor.1 - size.1 - 12;
+    let y = if above >= ay + 8 { above } else { (cursor.1 + 14).min(ay + ah - size.1 - 8).max(ay + 8) };
+    (x, y)
+}
+
+/// 整理复制原文：统一换行符、保留内部换行和缩进，去掉首尾多余换行；纯空白返回空串。
+pub fn clean_copy_text(raw: &str) -> String {
+    let norm = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if norm.trim().is_empty() {
+        return String::new();
+    }
+    norm.trim_matches('\n').to_string()
+}
+
+/// 折叠空白后的单行摘要文本（用于翻译/查词展示）。
+pub fn collapse_text(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelbarPayload {
+    pub text: String,
+    pub raw_text: String,
+    pub app: String,
+    pub has_text: bool,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ActiveState {
+    payload: Option<SelbarPayload>,
+    hwnd: isize,
+}
+
+static STATE: Mutex<ActiveState> = Mutex::new(ActiveState { payload: None, hwnd: 0 });
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ignore_clipboard(app: &AppHandle, text: &str) {
+    if let Some(st) = app.try_state::<Arc<AppState>>() {
+        *lock(&st.clipboard_ignore) = Some(text.to_string());
+    }
+}
+
+/// 隐藏全局划词浮窗。
+pub fn hide(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.hide();
+    }
+}
+
+/// 快捷键手动呼出（非 Windows 兜底，Windows 也可用于手动触发）。
+pub fn hotkey(app: &AppHandle) {
+    if app.try_state::<Arc<AppState>>().is_some_and(|st| crate::security::status(&st).locked) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (hwnd, exe) = crate::writeassist::foreground();
+        let raw = match crate::writeassist::copy_selection_now() {
+            Copied::Text(t) => clean_copy_text(&t),
+            _ => app.clipboard().read_text().ok().map(|t| clean_copy_text(&t)).unwrap_or_default(),
+        };
+        if raw.is_empty() {
+            return;
+        }
+        let payload = SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+        {
+            let mut s = lock(&STATE);
+            s.payload = Some(payload.clone());
+            s.hwnd = hwnd;
+        }
+        let pos = cursor_or_center(&app);
+        show_window(&app, pos, &payload);
+    });
+}
+
+fn cursor_or_center(app: &AppHandle) -> (i32, i32) {
+    #[cfg(windows)]
+    {
+        if let Some(p) = win::cursor_pos() {
+            return p;
+        }
+    }
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let pos = m.work_area().position;
+        let sz = m.work_area().size;
+        return (pos.x + sz.width as i32 / 2, pos.y + sz.height as i32 / 3);
+    }
+    (400, 300)
+}
+
+fn show_window(app: &AppHandle, cursor: (i32, i32), payload: &SelbarPayload) {
+    use tauri::{PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+    let bar_w = 340;
+    let bar_h = 48;
+    let area = app
+        .monitor_from_point(f64::from(cursor.0), f64::from(cursor.1))
+        .ok()
+        .flatten()
+        .map(|m| (m.work_area().position.x, m.work_area().position.y, m.work_area().size.width as i32, m.work_area().size.height as i32))
+        .unwrap_or((0, 0, 1920, 1080));
+    let (x, y) = place_bar(cursor, (bar_w, bar_h), area);
+
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+        let _ = w.emit(EVT_SHOW, payload);
+        crate::winframe::show_no_activate(&w);
+        return;
+    }
+    if !crate::webhealth::should_try() {
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#selbar".into()))
+        .title("清影划词浮窗")
+        .inner_size(f64::from(bar_w), f64::from(bar_h))
+        .resizable(false)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => {
+            crate::webhealth::note_ok();
+            crate::winframe::guard(&w);
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            let _ = w.emit(EVT_SHOW, payload);
+            crate::winframe::show_no_activate(&w);
+        }
+        Err(e) => {
+            if !crate::webhealth::note_failure(app, "划词浮窗", &e) {
+                log::warn!("创建全局划词浮窗失败：{e}");
+            }
+        }
+    }
+}
+
+/// 按需把目标窗口选中的文字取出来；`keep_in_clipboard` 为 true 时保留在剪贴板（用于「复制」动作）。
+fn resolve_text(app: &AppHandle, keep_in_clipboard: bool) -> (String, isize, String) {
+    let (cached, hwnd, exe) = {
+        let s = lock(&STATE);
+        let p = s.payload.clone().unwrap_or_default();
+        (if p.has_text { p.raw_text } else { String::new() }, s.hwnd, p.app)
+    };
+    if !cached.is_empty() {
+        if keep_in_clipboard {
+            ignore_clipboard(app, &cached);
+            let _ = app.clipboard().write_text(cached.clone());
+        }
+        return (cached, hwnd, exe);
+    }
+    // 零副作用延迟取词：只有用户真的点了浮窗按钮才向原窗口发一次 Ctrl+C
+    let prev = if keep_in_clipboard { None } else { app.clipboard().read_text().ok() };
+    if hwnd != 0 {
+        crate::writeassist::activate_window(hwnd);
+    }
+    let got = match crate::writeassist::copy_selection_now() {
+        Copied::Text(t) => clean_copy_text(&t),
+        _ => String::new(),
+    };
+    if keep_in_clipboard {
+        if !got.is_empty() {
+            ignore_clipboard(app, &got);
+        }
+    } else if let Some(old) = prev {
+        ignore_clipboard(app, &old);
+        let _ = app.clipboard().write_text(old);
+    }
+    if !got.is_empty() {
+        let mut s = lock(&STATE);
+        if let Some(p) = s.payload.as_mut() {
+            p.raw_text = got.clone();
+            p.text = collapse_text(&got);
+            p.has_text = true;
+        }
+    }
+    (got, hwnd, exe)
+}
+
+#[tauri::command]
+pub fn selbar_state() -> Option<SelbarPayload> {
+    lock(&STATE).payload.clone()
+}
+
+#[tauri::command]
+pub async fn selbar_copy(app: AppHandle) -> AppResult<bool> {
+    let app2 = app.clone();
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        let (text, _, _) = resolve_text(&app2, true);
+        !text.is_empty()
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("复制失败：{e}")))?;
+    hide(&app);
+    Ok(ok)
+}
+
+#[tauri::command]
+pub async fn selbar_resolve(app: AppHandle) -> AppResult<String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false).0).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))
+}
+
+#[tauri::command]
+pub async fn selbar_excerpt(app: AppHandle) -> AppResult<bool> {
+    let app2 = app.clone();
+    let (raw, _, exe) =
+        tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))?;
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    let st = app.state::<Arc<AppState>>();
+    let _ = crate::excerpts::add(&st.data_dir, &raw, &exe)?;
+    let _ = app.emit(crate::excerpts::EVT_CHANGED, ());
+    hide(&app);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn selbar_write(app: AppHandle) -> AppResult<bool> {
+    let app2 = app.clone();
+    let (raw, hwnd, exe) =
+        tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))?;
+    hide(&app);
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    crate::writeassist::open_with_text(&app, raw, hwnd, exe);
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn selbar_hide(app: AppHandle) {
+    hide(&app);
+}
+
+#[tauri::command]
+pub fn selbar_fit(app: AppHandle, w: f64, h: f64) {
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.set_size(tauri::LogicalSize::new(w.clamp(120.0, 520.0), h.clamp(40.0, 480.0)));
+    }
+}
+
+#[tauri::command]
+pub fn selbar_off_app(app: AppHandle) -> AppResult<String> {
+    let exe = lock(&STATE).payload.as_ref().map(|p| p.app.clone()).unwrap_or_default();
+    if exe.is_empty() {
+        return Ok(String::new());
+    }
+    let st = app.state::<Arc<AppState>>();
+    let mut cfg = st.settings_raw();
+    if !cfg.selbar.app_off(&exe) {
+        cfg.selbar.off_apps.push(exe.clone());
+        cfg.selbar.sanitize();
+        st.save_settings(cfg)?;
+    }
+    hide(&app);
+    Ok(exe)
+}
+
+#[cfg(windows)]
+pub use win::start;
+
+#[cfg(not(windows))]
+pub fn start(_app: &tauri::AppHandle) {}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    use windows::core::Interface;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, MSG, MSLLHOOKSTRUCT,
+        WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    };
+
+    enum Ev {
+        Select { x: i32, y: i32, drag_dist_sq: i64, double_click: bool },
+        Dismiss { x: i32, y: i32 },
+    }
+
+    static TX: OnceLock<Mutex<std::sync::mpsc::Sender<Ev>>> = OnceLock::new();
+    static MOUSE_STATE: Mutex<MouseTrack> = Mutex::new(MouseTrack { down_x: 0, down_y: 0, down: false, last_up_ms: 0, last_up_x: 0, last_up_y: 0 });
+
+    struct MouseTrack {
+        down_x: i32,
+        down_y: i32,
+        down: bool,
+        last_up_ms: u64,
+        last_up_x: i32,
+        last_up_y: i32,
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    }
+
+    fn now_secs() -> i64 {
+        (now_ms() / 1000) as i64
+    }
+
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+
+    unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam != 0 {
+            let info = &*(lparam as *const MSLLHOOKSTRUCT);
+            let x = info.pt.x;
+            let y = info.pt.y;
+            let msg = wparam as u32;
+            match msg {
+                WM_LBUTTONDOWN => {
+                    if let Ok(mut m) = MOUSE_STATE.try_lock() {
+                        m.down = true;
+                        m.down_x = x;
+                        m.down_y = y;
+                    }
+                    if let Some(tx) = TX.get() {
+                        let _ = lock(tx).send(Ev::Dismiss { x, y });
+                    }
+                }
+                WM_LBUTTONUP => {
+                    let mut ev = None;
+                    if let Ok(mut m) = MOUSE_STATE.try_lock() {
+                        if m.down {
+                            m.down = false;
+                            let dx = i64::from(x - m.down_x);
+                            let dy = i64::from(y - m.down_y);
+                            let dist_sq = dx * dx + dy * dy;
+                            let t = now_ms();
+                            let ddx = i64::from(x - m.last_up_x);
+                            let ddy = i64::from(y - m.last_up_y);
+                            let dbl = t.saturating_sub(m.last_up_ms) <= 360 && (ddx * ddx + ddy * ddy) <= 64;
+                            m.last_up_ms = t;
+                            m.last_up_x = x;
+                            m.last_up_y = y;
+                            if dist_sq >= 64 || dbl {
+                                ev = Some(Ev::Select { x, y, drag_dist_sq: dist_sq, double_click: dbl });
+                            }
+                        }
+                    }
+                    if let (Some(e), Some(tx)) = (ev, TX.get()) {
+                        let _ = lock(tx).send(e);
+                    }
+                }
+                WM_RBUTTONDOWN | WM_MOUSEWHEEL => {
+                    if let Some(tx) = TX.get() {
+                        let _ = lock(tx).send(Ev::Dismiss { x, y });
+                    }
+                }
+                _ => {}
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut() as HHOOK, code, wparam, lparam)
+    }
+
+    pub fn start(app: &AppHandle) {
+        let (tx, rx) = std::sync::mpsc::channel::<Ev>();
+        if TX.set(Mutex::new(tx)).is_err() {
+            return;
+        }
+        std::thread::spawn(|| unsafe {
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), std::ptr::null_mut(), 0);
+            if hook.is_null() {
+                log::warn!("全局划词：安装鼠标钩子失败");
+                return;
+            }
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            UnhookWindowsHookEx(hook);
+        });
+        let app = app.clone();
+        std::thread::spawn(move || worker(app, rx));
+    }
+
+    fn point_in_selbar(app: &AppHandle, x: i32, y: i32) -> bool {
+        let Some(w) = app.get_webview_window(LABEL) else { return false };
+        if !w.is_visible().unwrap_or(false) {
+            return false;
+        }
+        let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) else { return false };
+        x >= pos.x && x <= pos.x + sz.width as i32 && y >= pos.y && y <= pos.y + sz.height as i32
+    }
+
+    fn uia_selected_text(auto: &IUIAutomation) -> Option<String> {
+        let el = unsafe { auto.GetFocusedElement() }.ok()?;
+        let pat = unsafe { el.GetCurrentPattern(UIA_TextPatternId) }.ok()?;
+        let tp: IUIAutomationTextPattern = pat.cast().ok()?;
+        let arr = unsafe { tp.GetSelection() }.ok()?;
+        let len = unsafe { arr.Length() }.ok()?;
+        if len <= 0 {
+            return None;
+        }
+        let range = unsafe { arr.GetElement(0) }.ok()?;
+        let raw = unsafe { range.GetText(4000) }.ok()?.to_string();
+        let cleaned = clean_copy_text(&raw);
+        if cleaned.chars().count() >= 2 {
+            Some(cleaned)
+        } else {
+            None
+        }
+    }
+
+    fn own_exe() -> String {
+        std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default()
+    }
+
+    fn is_fullscreen(app: &AppHandle, hwnd: isize, x: i32, y: i32) -> bool {
+        let Ok(Some(m)) = app.monitor_from_point(f64::from(x), f64::from(y)) else { return false };
+        let mut wr = RECT::default();
+        if unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut wr) }.is_err() {
+            return false;
+        }
+        let (mp, ms) = (m.position(), m.size());
+        wr.left <= mp.x && wr.top <= mp.y && wr.right >= mp.x + ms.width as i32 && wr.bottom >= mp.y + ms.height as i32
+    }
+
+    fn worker(app: AppHandle, rx: std::sync::mpsc::Receiver<Ev>) {
+        let auto: Option<IUIAutomation> = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+        };
+        let mut shown_at: Option<Instant> = None;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(800)) {
+                Ok(Ev::Dismiss { x, y }) => {
+                    if !point_in_selbar(&app, x, y) {
+                        hide(&app);
+                        shown_at = None;
+                    }
+                }
+                Ok(Ev::Select { x, y, drag_dist_sq, double_click }) => {
+                    std::thread::sleep(Duration::from_millis(65));
+                    // 吞掉期间堆积的重复事件
+                    let Some(st) = app.try_state::<Arc<AppState>>() else { continue };
+                    let cfg = st.settings_raw().selbar;
+                    let locked = crate::security::status(&st).locked;
+                    let (hwnd, exe) = crate::writeassist::foreground();
+                    if hwnd == 0 {
+                        continue;
+                    }
+                    let own = exe == own_exe() || crate::writeassist::is_own_window(hwnd);
+                    let ctx = TriggerCtx { exe: exe.clone(), own, fullscreen: is_fullscreen(&app, hwnd, x, y), locked, drag_dist_sq, double_click };
+                    if should_trigger(&ctx, &cfg, now_secs()).is_err() {
+                        continue;
+                    }
+
+                    let mut raw = auto.as_ref().and_then(uia_selected_text).unwrap_or_default();
+                    if raw.is_empty() && cfg.auto_copy_fallback && !is_terminal_exe(&exe) {
+                        let prev = app.clipboard().read_text().ok();
+                        if let Copied::Text(t) = crate::writeassist::copy_selection_now() {
+                            raw = clean_copy_text(&t);
+                        }
+                        if let Some(old) = prev {
+                            ignore_clipboard(&app, &old);
+                            let _ = app.clipboard().write_text(old);
+                        }
+                        if raw.chars().count() < 2 {
+                            continue;
+                        }
+                    }
+
+                    let has_text = !raw.is_empty();
+                    let payload = SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+                    {
+                        let mut s = lock(&STATE);
+                        s.payload = Some(payload.clone());
+                        s.hwnd = hwnd;
+                    }
+                    show_window(&app, (x, y), &payload);
+                    shown_at = Some(Instant::now());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if shown_at.is_some_and(|t| t.elapsed() > Duration::from_secs(9)) {
+                        hide(&app);
+                        shown_at = None;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> TriggerCtx {
+        TriggerCtx { exe: "notepad.exe".into(), own: false, fullscreen: false, locked: false, drag_dist_sq: 100, double_click: false }
+    }
+
+    #[test]
+    fn trigger_filters_work() {
+        let mut cfg = SelbarSettings::default();
+        assert!(should_trigger(&ctx(), &cfg, 1000).is_ok());
+        assert_eq!(should_trigger(&TriggerCtx { drag_dist_sq: 10, ..ctx() }, &cfg, 1000), Err(Skip::GestureTooSmall));
+        assert!(should_trigger(&TriggerCtx { drag_dist_sq: 0, double_click: true, ..ctx() }, &cfg, 1000).is_ok());
+        assert_eq!(should_trigger(&TriggerCtx { own: true, ..ctx() }, &cfg, 1000), Err(Skip::Own));
+        assert_eq!(should_trigger(&TriggerCtx { fullscreen: true, ..ctx() }, &cfg, 1000), Err(Skip::Fullscreen));
+        assert_eq!(should_trigger(&TriggerCtx { locked: true, ..ctx() }, &cfg, 1000), Err(Skip::Locked));
+        cfg.off_apps.push("notepad.exe".into());
+        assert_eq!(should_trigger(&ctx(), &cfg, 1000), Err(Skip::OffApp));
+        cfg.enabled = false;
+        assert_eq!(should_trigger(&ctx(), &cfg, 1000), Err(Skip::Disabled));
+    }
+
+    #[test]
+    fn terminal_detection_and_copy_clean() {
+        assert!(is_terminal_exe("WindowsTerminal.exe"));
+        assert!(is_terminal_exe("powershell.exe"));
+        assert!(!is_terminal_exe("notepad.exe"));
+        assert_eq!(clean_copy_text("\r\n  a\r\n  b\n\n"), "  a\n  b");
+        assert_eq!(clean_copy_text("   \n\t "), "");
+        assert_eq!(collapse_text("a\n  b\tc"), "a b c");
+    }
+
+    #[test]
+    fn place_bar_stays_inside_work_area() {
+        let area = (0, 0, 1920, 1040);
+        // 正常居中上方
+        let (x, y) = place_bar((500, 300), (340, 48), area);
+        assert_eq!(x, 330);
+        assert_eq!(y, 240);
+        // 靠顶边时落到下方
+        let (_, y2) = place_bar((500, 20), (340, 48), area);
+        assert_eq!(y2, 34);
+        // 靠右边时往左收
+        let (x3, _) = place_bar((1910, 300), (340, 48), area);
+        assert_eq!(x3, 1920 - 340 - 8);
+    }
+}

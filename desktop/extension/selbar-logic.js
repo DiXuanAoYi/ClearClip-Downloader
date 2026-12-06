@@ -104,5 +104,20 @@
     return Object.fromEntries(g.map((x) => [x.url, x.list.slice(-200)]))
   }
 
-  globalThis.ccSel = { COLORS, colorOf, speechLang, isWord, searchUrl, pageKey, makeHl, locate, toMarkdown, groupByPage, prune }
+  /** 复制用的原文整理：统一换行符、保留内部换行和缩进，只去掉首尾纯空白行。 */
+  function cleanCopyText(raw) {
+    const s = String(raw || '').replace(/\r\n?/g, '\n')
+    if (!s.trim()) return ''
+    return s.replace(/^\n+|\n+$/g, '')
+  }
+
+  /** 带来源信息的复制格式。 */
+  function formatWithSource(raw, { title = '', url = '' } = {}) {
+    const body = cleanCopyText(raw)
+    if (!body) return ''
+    const src = [String(title || '').trim(), String(url || '').trim()].filter(Boolean).join('\n')
+    return src ? `${body}\n\n来源：${src}` : body
+  }
+
+  globalThis.ccSel = { COLORS, colorOf, speechLang, isWord, searchUrl, pageKey, makeHl, locate, toMarkdown, groupByPage, prune, cleanCopyText, formatWithSource }
 })()
