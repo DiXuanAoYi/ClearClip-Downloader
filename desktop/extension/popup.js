@@ -126,6 +126,7 @@ async function refreshConn() {
   const r = await checkConnection()
   $('conn').textContent = r.ok ? r.message : `未连接：${r.message}`
   $('conn').className = r.ok ? 'mute ok' : 'mute err'
+  $('wakeApp')?.classList.toggle('hidden', r.ok)
   return r.ok
 }
 

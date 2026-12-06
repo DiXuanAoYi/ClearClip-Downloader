@@ -509,6 +509,10 @@ $('pageLinks').onclick = async () => {
   paintNameBar()
 })()
 load()
+if (new URLSearchParams(location.search).get('collage') === '1') {
+  document.title = '清影 · 拼图工作台'
+  setTimeout(() => globalThis.ccCollageUI?.open([], { title: '本地拼图', standalone: true }), 0)
+}
 
 $('vClose').onclick = closeViewer
 $('vPrev').onclick = () => stepViewer(-1)

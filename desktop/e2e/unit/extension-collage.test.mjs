@@ -102,4 +102,34 @@ const imgs = [
   assert.equal(covLeft.dx, 0)
 }
 
+// ---- 原始尺寸自适应、倍率缩放与智能推荐排版
+{
+  const items = [
+    { id: '1', w: 600, h: 400 },
+    { id: '2', w: 1200, h: 800 },
+  ]
+  const orig = C.computeLayout(items, { mode: 'vertical', widthBase: 'original', padding: 10, gap: 10 })
+  assert.equal(orig.canvasW, 1220)
+  assert.equal(orig.boxes[0].w, 600)
+  assert.equal(orig.boxes[0].x, 310) // 居中不拉伸
+  assert.equal(orig.boxes[1].w, 1200)
+
+  const half = C.computeLayout(items, { mode: 'vertical', widthBase: 'original', padding: 10, gap: 10, scale: 0.5 })
+  assert.equal(half.canvasW, 610)
+  assert.equal(half.boxes[1].w, 600)
+
+  const gAuto = C.computeLayout(
+    [
+      { id: '1', w: 800, h: 800 },
+      { id: '2', w: 800, h: 800 },
+      { id: '3', w: 800, h: 800 },
+      { id: '4', w: 800, h: 800 },
+    ],
+    { mode: 'grid', sizeMode: 'auto', cols: 2, padding: 10, gap: 10 },
+  )
+  assert.equal(gAuto.canvasW, 1630)
+  assert.equal(C.recommendLayout([{ w: 500, h: 900 }, { w: 500, h: 900 }]).mode, 'horizontal')
+  assert.equal(C.recommendLayout([{ w: 600, h: 600 }, { w: 600, h: 600 }, { w: 600, h: 600 }, { w: 600, h: 600 }]).mode, 'grid')
+}
+
 console.log('extension-collage: ok')

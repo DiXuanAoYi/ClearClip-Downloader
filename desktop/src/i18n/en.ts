@@ -4737,4 +4737,5 @@ export const en: Record<string, string> = {
   "点击后按快捷键，留空禁用": "Click and press a shortcut; leave empty to disable",
   "已排除的程序": "Excluded apps",
   "在这些程序里不自动弹出划词浮窗，点标签移除": "The selection toolbar will not auto-popup in these apps; click a tag to remove",
+  "✓ 已复制": "✓ Copied",
 }

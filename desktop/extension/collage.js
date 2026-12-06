@@ -13,17 +13,27 @@
     A4: [1240, 1754],
   }
 
+  const SIZE_PRESETS = {
+    wechat: 1080,
+    xhs: 1242,
+    hd: 1920,
+  }
+
   const st = {
     open: false,
+    standalone: false,
     page: '',
     title: '',
     items: [], // [{ id, url, name, origIdx, bmp, thumbUrl, w, h, rot, flipX, zoom, panX, panY, fx, fy, fw, fh }]
     selId: null,
     workMode: 'auto', // 'auto' | 'free'
     autoMode: 'vertical', // 'vertical' | 'horizontal' | 'grid' | 'justified'
-    widthBase: 'custom',
+    sizeMode: 'auto', // 'auto' | 'wechat' | 'xhs' | 'hd' | 'custom'
+    scale: 1,
+    noUpscale: true,
+    widthBase: 'original',
     targetWidth: 1080,
-    heightBase: 'custom',
+    heightBase: 'original',
     targetHeight: 1080,
     cols: 3,
     cellRatio: 'auto',
@@ -48,6 +58,45 @@
     future: [],
     viewScale: 1,
     loading: false,
+  }
+
+  function savePrefs() {
+    try {
+      ;(globalThis.browser ?? globalThis.chrome)?.storage?.local?.set({
+        collagePrefs: {
+          sizeMode: st.sizeMode,
+          scale: st.scale,
+          noUpscale: st.noUpscale,
+          widthBase: st.widthBase,
+          heightBase: st.heightBase,
+          padding: st.padding,
+          gap: st.gap,
+          radius: st.radius,
+          bg: st.bg,
+          format: st.format,
+          quality: st.quality,
+        },
+      })
+    } catch { /* ignore */ }
+  }
+
+  async function loadPrefs() {
+    try {
+      const r = await (globalThis.browser ?? globalThis.chrome)?.storage?.local?.get('collagePrefs')
+      const p = r?.collagePrefs
+      if (!p || typeof p !== 'object') return
+      if (['auto', 'wechat', 'xhs', 'hd', 'custom'].includes(p.sizeMode)) st.sizeMode = p.sizeMode
+      if ([1, 0.75, 0.5].includes(Number(p.scale))) st.scale = Number(p.scale)
+      if (typeof p.noUpscale === 'boolean') st.noUpscale = p.noUpscale
+      if (['original', 'max', 'median', 'min', 'custom'].includes(p.widthBase)) st.widthBase = p.widthBase
+      if (['original', 'max', 'median', 'min', 'custom'].includes(p.heightBase)) st.heightBase = p.heightBase
+      if (Number.isFinite(Number(p.padding))) st.padding = Number(p.padding)
+      if (Number.isFinite(Number(p.gap))) st.gap = Number(p.gap)
+      if (Number.isFinite(Number(p.radius))) st.radius = Number(p.radius)
+      if (typeof p.bg === 'string') st.bg = p.bg
+      if (['image/png', 'image/jpeg', 'image/webp'].includes(p.format)) st.format = p.format
+      if (Number.isFinite(Number(p.quality))) st.quality = Number(p.quality)
+    } catch { /* ignore */ }
   }
 
   const cMsg = (t, cls = '') => {
@@ -138,13 +187,21 @@
         })),
       }
     }
+    const presetW = SIZE_PRESETS[st.sizeMode]
+    const effSizeMode = st.sizeMode === 'auto' ? 'auto' : 'custom'
+    const effWidthBase = st.sizeMode === 'auto' ? st.widthBase : 'custom'
+    const effHeightBase = st.sizeMode === 'auto' ? st.heightBase : 'custom'
+    const effTargetW = presetW || st.targetWidth
     return C.computeLayout(st.items, {
       mode: st.autoMode,
+      sizeMode: effSizeMode,
+      scale: st.scale,
+      noUpscale: st.noUpscale,
       padding: st.padding,
       gap: st.gap,
-      widthBase: st.widthBase,
-      targetWidth: st.targetWidth,
-      heightBase: st.heightBase,
+      widthBase: effWidthBase,
+      targetWidth: effTargetW,
+      heightBase: effHeightBase,
       targetHeight: st.targetHeight,
       cols: st.cols,
       cellRatio: st.cellRatio,
@@ -156,21 +213,10 @@
   }
 
   function initFreeFromAuto() {
-    const autoLayout = C.computeLayout(st.items, {
-      mode: st.autoMode,
-      padding: st.padding,
-      gap: st.gap,
-      widthBase: st.widthBase,
-      targetWidth: st.targetWidth,
-      heightBase: st.heightBase,
-      targetHeight: st.targetHeight,
-      cols: st.cols,
-      cellRatio: st.cellRatio,
-      fit: st.fit,
-      rowHeight: st.rowHeight,
-      lastRow: st.lastRow,
-      labelHeight: labelHeight(),
-    })
+    const prevMode = st.workMode
+    st.workMode = 'auto'
+    const autoLayout = computeCurrentLayout()
+    st.workMode = prevMode
     const lim = C.checkLimits(autoLayout.canvasW, autoLayout.canvasH, 4000, 16_000_000)
     const k = lim.scale
     st.freeW = Math.max(300, Math.round(autoLayout.canvasW * k))
@@ -313,10 +359,26 @@
     updateSelBar()
   }
 
+  function estimateBytes(w, h) {
+    const px = w * h
+    if (st.format === 'image/png') return px * 1.15
+    if (st.format === 'image/webp') return px * 0.22 * st.quality
+    return px * 0.32 * st.quality
+  }
+
+  function formatBytes(b) {
+    if (b >= 1048576) return `约 ${(b / 1048576).toFixed(1)} MB`
+    return `约 ${Math.max(1, Math.round(b / 1024))} KB`
+  }
+
   function updateExportInfo() {
     const { canvasW, canvasH } = st.layout
     const lim = C.checkLimits(canvasW, canvasH)
-    $('cDim').textContent = `${canvasW} × ${canvasH} px（${st.items.length} 张）`
+    $('cDropEmpty')?.classList.toggle('hidden', st.items.length > 0 || st.loading)
+    $('cCanvas').classList.toggle('hidden', st.items.length === 0)
+    $('cDim').textContent = st.items.length
+      ? `${canvasW} × ${canvasH} px · ${st.items.length} 张 · ${formatBytes(estimateBytes(canvasW, canvasH))}`
+      : '尚未添加图片'
     const warn = $('cLimitWarn')
     warn.classList.toggle('hidden', lim.ok)
     if (!lim.ok) {
@@ -420,17 +482,27 @@
     $('cOptHoriz').classList.toggle('hidden', st.autoMode !== 'horizontal')
     $('cOptGrid').classList.toggle('hidden', st.autoMode !== 'grid')
     $('cOptJust').classList.toggle('hidden', st.autoMode !== 'justified')
-    $('cWidthBase').value = st.widthBase
-    $('cTargetW').value = st.targetWidth
-    $('cTargetW').disabled = st.widthBase !== 'custom'
-    $('cHeightBase').value = st.heightBase
+    const isAutoSize = st.sizeMode === 'auto'
+    const isPreset = Boolean(SIZE_PRESETS[st.sizeMode])
+    $('cSizeMode').value = st.sizeMode
+    $('cScale').value = String(st.scale)
+    $('cNoUpscale').checked = st.noUpscale
+    $('cWidthBase').value = isAutoSize ? st.widthBase : 'custom'
+    $('cWidthBase').disabled = !isAutoSize
+    $('cTargetW').value = isPreset ? SIZE_PRESETS[st.sizeMode] : st.targetWidth
+    $('cTargetW').disabled = isPreset || (isAutoSize && st.widthBase !== 'custom')
+    $('cHeightBase').value = isAutoSize ? st.heightBase : 'custom'
+    $('cHeightBase').disabled = !isAutoSize
     $('cTargetH').value = st.targetHeight
-    $('cTargetH').disabled = st.heightBase !== 'custom'
+    $('cTargetH').disabled = isAutoSize && st.heightBase !== 'custom'
     $('cCols').value = st.cols
-    $('cGridW').value = st.targetWidth
+    $('cGridW').value = isPreset ? SIZE_PRESETS[st.sizeMode] : st.targetWidth
+    $('cGridWBox')?.classList.toggle('hidden', isAutoSize)
     $('cCellRatio').value = st.cellRatio
     $('cFit').value = st.fit
-    $('cJustW').value = st.targetWidth
+    $('cJustW').value = isPreset ? SIZE_PRESETS[st.sizeMode] : st.targetWidth
+    $('cJustWBox')?.classList.toggle('hidden', isAutoSize)
+    $('cRowHBox')?.classList.toggle('hidden', isAutoSize)
     $('cRowH').value = st.rowHeight
     $('cLastRow').value = st.lastRow
     $('cFreeW').value = st.freeW
@@ -639,16 +711,74 @@
     st.future = []
   }
 
-  async function openCollage(list, { page = '', title = '' } = {}) {
+  async function addLocalFiles(fileList) {
+    const files = [...(fileList || [])].filter((f) => f && (/^image\//i.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || '')))
+    if (!files.length) return
+    const wasEmpty = st.items.length === 0
+    let added = 0
+    const startIdx = st.items.length
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      try {
+        const bmp = await createImageBitmap(f)
+        const thumbUrl = URL.createObjectURL(f)
+        st.items.push({
+          id: `local_${startIdx + i}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          url: thumbUrl,
+          name: f.name || `本地图片 ${startIdx + i + 1}`,
+          origIdx: startIdx + i,
+          bmp,
+          thumbUrl,
+          w: bmp.width,
+          h: bmp.height,
+          rot: 0,
+          flipX: false,
+          zoom: 1,
+          panX: 0,
+          panY: 0,
+          fx: 0,
+          fy: 0,
+          fw: 200,
+          fh: 200,
+        })
+        added++
+      } catch { /* skip unreadable */ }
+    }
+    if (!added) return cMsg('选中的文件无法作为图片读取', 'err')
+    if (!st.selId) st.selId = st.items[0]?.id || null
+    if (wasEmpty && st.items.length >= 2) {
+      const rec = C.recommendLayout(st.items)
+      st.autoMode = rec.mode
+      st.cols = rec.cols
+    }
+    if (st.workMode === 'free') initFreeFromAuto()
+    pushHistory()
+    syncControls()
+    renderList()
+    recomputeAndDraw()
+    cMsg(`已添加 ${added} 张本地图片（共 ${st.items.length} 张）`, 'ok')
+  }
+
+  async function openCollage(list, { page = '', title = '', standalone = false } = {}) {
     releaseItems()
+    await loadPrefs()
     st.open = true
+    st.standalone = Boolean(standalone)
     st.page = page
     st.title = title
-    st.loading = true
     st.workMode = 'auto'
     $('collage').classList.remove('hidden')
     document.body.classList.add('noscroll')
     syncControls()
+    if (!list || !list.length) {
+      st.loading = false
+      pushHistory()
+      renderList()
+      recomputeAndDraw()
+      cMsg('请添加本地图片、拖入文件或 Ctrl+V 粘贴开始拼图')
+      return
+    }
+    st.loading = true
     cMsg(`正在加载 ${list.length} 张图片…`)
 
     let okCount = 0
@@ -696,9 +826,13 @@
     st.items = results.filter(Boolean)
     st.selId = st.items[0]?.id || null
     if (!st.items.length) {
-      cMsg('没有成功加载到可拼接的图片（可能是网站防盗链限制，请尝试授权扩展访问该网站）', 'err')
+      cMsg('没有成功加载到可拼接的图片（可能是网站防盗链限制，可尝试添加本地图片或授权扩展访问该网站）', 'err')
     } else {
-      cMsg(failCount ? `已加载 ${st.items.length} 张图片（${failCount} 张因跨域或失效跳过）` : `已加载 ${st.items.length} 张图片，可直接调排版或拖拽调序`, 'ok')
+      const rec = C.recommendLayout(st.items)
+      st.autoMode = rec.mode
+      st.cols = rec.cols
+      syncControls()
+      cMsg(failCount ? `已加载 ${st.items.length} 张图片（${failCount} 张因跨域或失效跳过）` : `已加载 ${st.items.length} 张图片（按原始尺寸自适应画布），可拖拽调序或继续添加本地图片`, 'ok')
     }
     pushHistory()
     renderList()
@@ -710,6 +844,7 @@
     $('collage').classList.add('hidden')
     document.body.classList.remove('noscroll')
     releaseItems()
+    if (st.standalone) window.close()
   }
 
   // ---------- 事件绑定 ----------
@@ -740,9 +875,18 @@
       }
     })
 
-    $('cWidthBase').onchange = () => ((st.widthBase = $('cWidthBase').value), syncControls(), recomputeAndDraw())
+    $('cSizeMode').onchange = () => {
+      st.sizeMode = $('cSizeMode').value
+      if (SIZE_PRESETS[st.sizeMode]) st.targetWidth = SIZE_PRESETS[st.sizeMode]
+      savePrefs()
+      syncControls()
+      recomputeAndDraw()
+    }
+    $('cScale').onchange = () => ((st.scale = Number($('cScale').value) || 1), savePrefs(), recomputeAndDraw())
+    $('cNoUpscale').onchange = () => ((st.noUpscale = $('cNoUpscale').checked), savePrefs(), recomputeAndDraw())
+    $('cWidthBase').onchange = () => ((st.widthBase = $('cWidthBase').value), savePrefs(), syncControls(), recomputeAndDraw())
     $('cTargetW').oninput = () => ((st.targetWidth = Number($('cTargetW').value) || 1080), recomputeAndDraw())
-    $('cHeightBase').onchange = () => ((st.heightBase = $('cHeightBase').value), syncControls(), recomputeAndDraw())
+    $('cHeightBase').onchange = () => ((st.heightBase = $('cHeightBase').value), savePrefs(), syncControls(), recomputeAndDraw())
     $('cTargetH').oninput = () => ((st.targetHeight = Number($('cTargetH').value) || 1080), recomputeAndDraw())
     $('cCols').oninput = () => ((st.cols = Number($('cCols').value) || 3), recomputeAndDraw())
     $('cGridW').oninput = () => ((st.targetWidth = Number($('cGridW').value) || 1440), recomputeAndDraw())
@@ -751,6 +895,41 @@
     $('cJustW').oninput = () => ((st.targetWidth = Number($('cJustW').value) || 1440), recomputeAndDraw())
     $('cRowH').oninput = () => ((st.rowHeight = Number($('cRowH').value) || 360), recomputeAndDraw())
     $('cLastRow').onchange = () => ((st.lastRow = $('cLastRow').value), recomputeAndDraw())
+
+    // 本地图片选择 / 拖拽 / 粘贴
+    const pickLocal = () => $('cLocalFiles')?.click()
+    $('cAddLocal').onclick = pickLocal
+    $('cDropPick').onclick = pickLocal
+    $('cLocalFiles').onchange = (e) => {
+      const files = e.target.files
+      if (files?.length) void addLocalFiles(files)
+      e.target.value = ''
+    }
+    const overlay = $('collage')
+    overlay.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault()
+        overlay.classList.add('c-drop-active')
+      }
+    })
+    overlay.addEventListener('dragleave', (e) => {
+      if (e.target === overlay) overlay.classList.remove('c-drop-active')
+    })
+    overlay.addEventListener('drop', (e) => {
+      overlay.classList.remove('c-drop-active')
+      if (e.dataTransfer?.files?.length) {
+        e.preventDefault()
+        void addLocalFiles(e.dataTransfer.files)
+      }
+    })
+    document.addEventListener('paste', (e) => {
+      if (!st.open) return
+      const files = [...(e.clipboardData?.files || [])].filter((f) => /^image\//i.test(f.type))
+      if (files.length) {
+        e.preventDefault()
+        void addLocalFiles(files)
+      }
+    })
 
     document.querySelectorAll('#cFreePresets button').forEach((b) => {
       b.onclick = () => {
@@ -767,17 +946,17 @@
     $('cFreeH').oninput = () => ((st.freeH = Math.max(200, Number($('cFreeH').value) || 1440)), recomputeAndDraw())
     $('cFreeReset').onclick = () => (initFreeFromAuto(), pushHistory(), syncControls(), recomputeAndDraw())
 
-    $('cPad').oninput = () => ((st.padding = Number($('cPad').value) || 0), ($('cPadVal').textContent = `${st.padding}px`), recomputeAndDraw())
-    $('cGap').oninput = () => ((st.gap = Number($('cGap').value) || 0), ($('cGapVal').textContent = `${st.gap}px`), recomputeAndDraw())
-    $('cRad').oninput = () => ((st.radius = Number($('cRad').value) || 0), ($('cRadVal').textContent = `${st.radius}px`), recomputeAndDraw())
+    $('cPad').oninput = () => ((st.padding = Number($('cPad').value) || 0), ($('cPadVal').textContent = `${st.padding}px`), savePrefs(), recomputeAndDraw())
+    $('cGap').oninput = () => ((st.gap = Number($('cGap').value) || 0), ($('cGapVal').textContent = `${st.gap}px`), savePrefs(), recomputeAndDraw())
+    $('cRad').oninput = () => ((st.radius = Number($('cRad').value) || 0), ($('cRadVal').textContent = `${st.radius}px`), savePrefs(), recomputeAndDraw())
     document.querySelectorAll('#cBgSwatches button').forEach((b) => {
-      b.onclick = () => ((st.bg = b.dataset.bg), recomputeAndDraw())
+      b.onclick = () => ((st.bg = b.dataset.bg), savePrefs(), recomputeAndDraw())
     })
-    $('cBgCustom').oninput = () => ((st.bg = $('cBgCustom').value), recomputeAndDraw())
+    $('cBgCustom').oninput = () => ((st.bg = $('cBgCustom').value), savePrefs(), recomputeAndDraw())
     $('cShowLabel').onchange = () => ((st.showLabel = $('cShowLabel').checked), recomputeAndDraw())
 
-    $('cFormat').onchange = () => ((st.format = $('cFormat').value), syncControls())
-    $('cQual').oninput = () => ((st.quality = (Number($('cQual').value) || 92) / 100), ($('cQualVal').textContent = `${Math.round(st.quality * 100)}%`))
+    $('cFormat').onchange = () => ((st.format = $('cFormat').value), savePrefs(), syncControls(), updateExportInfo())
+    $('cQual').oninput = () => ((st.quality = (Number($('cQual').value) || 92) / 100), ($('cQualVal').textContent = `${Math.round(st.quality * 100)}%`), savePrefs(), updateExportInfo())
     $('cOverPolicy').onchange = () => ((st.overPolicy = $('cOverPolicy').value), updateExportInfo())
     $('cExportSave').onclick = exportSave
     $('cExportCopy').onclick = exportCopy
