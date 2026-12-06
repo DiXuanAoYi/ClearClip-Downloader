@@ -296,7 +296,6 @@ pub async fn selbar_copy(app: AppHandle) -> AppResult<bool> {
     })
     .await
     .map_err(|e| AppError::msg(format!("复制失败：{e}")))?;
-    hide(&app);
     Ok(ok)
 }
 
@@ -579,8 +578,13 @@ mod win {
                         }
                     }
 
-                    let has_text = !raw.is_empty();
-                    let payload = SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+                    // 只有确实拿到选中文字时才弹出，避免拖拽滚动条/窗口或双击空白处误触
+                    if raw.is_empty() {
+                        continue;
+                    }
+
+                    let payload =
+                        SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
                     {
                         let mut s = lock(&STATE);
                         s.payload = Some(payload.clone());

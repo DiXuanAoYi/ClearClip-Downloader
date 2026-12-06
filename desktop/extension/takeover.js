@@ -17,7 +17,8 @@ const DEFAULT_TAKEOVER = {
   minSizeMB: 1,
   allowSites: [],
   denySites: [],
-  notify: true,
+  notify: false,
+  hideBrowserUi: true,
 }
 
 /** 把存储里的原始值整理成完整、合法的设置。 */
@@ -34,7 +35,8 @@ function normalizeTakeover(raw) {
     minSizeMB: Number.isFinite(size) && size >= 0 ? Math.min(size, 100000) : DEFAULT_TAKEOVER.minSizeMB,
     allowSites: list(r.allowSites, normalizeSite),
     denySites: list(r.denySites, normalizeSite),
-    notify: r.notify !== false,
+    notify: r.notify === true,
+    hideBrowserUi: r.hideBrowserUi !== false,
   }
 }
 

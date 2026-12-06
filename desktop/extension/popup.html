@@ -10,6 +10,7 @@
     <span class="logo" aria-hidden="true"></span>
     <b>清影</b>
     <span id="conn" class="mute"></span>
+    <button id="wakeApp" type="button" class="sec small hidden" title="通过 clearclip:// 协议启动清影桌面端">启动清影</button>
   </header>
 
   <div id="main">
@@ -25,12 +26,11 @@
     <section id="v-discover" class="view">
       <div id="page" class="mute pageTitle"></div>
       <div id="permBox" class="hidden mute"><span id="permInfo"></span> <button id="permBtn" class="sec">授权访问网页</button></div>
-      <button id="send">发送当前页面</button>
-      <button id="cookies" class="sec">同步此网站的登录 Cookie</button>
-      <div id="syncInfo" class="mute"></div>
+      <button id="send" title="发送当前网页给清影下载，已授权时会自动顺手同步当前网站的登录 Cookie">发送当前页面</button>
       <div id="sniffBox" class="hidden mute">检测到 <b id="sniffCount">0</b> 个视频流 / 文件，在下面的“页面媒体总览”里勾选发送</div>
       <div id="pageTools" class="rowBtns">
         <button id="openOverview" class="sec" title="页面里的图片、视频、音频和检测到的视频流都在这里，勾选后一起发送；也能在页面上点选、或把本页所有视频链接交给清影">页面媒体总览 / 批量发送</button>
+        <button id="openCollage" class="sec" title="打开拼图工作台：支持添加本地图片或网页图片，自动/手动排版拼接">拼图工作台</button>
       </div>
       <div id="vsumTools" class="rowBtns">
         <button id="startVsum" class="sec">视频摘要 / 总结（Alt+Shift+S）</button>
@@ -46,13 +46,20 @@
           <div class="col"><label>显示</label><select id="trMode"><option value="bilingual">双语对照</option><option value="blur">双语对照（译文模糊，鼠标移上去才清晰）</option><option value="replace">只显示译文</option></select></div>
         </div>
       </div>
-      <label class="row"><input id="tkOn" type="checkbox" /> 接管浏览器下载（默认关闭）</label>
+      <label class="row"><input id="tkOn" type="checkbox" /> 接管浏览器下载</label>
       <div id="tkInfo" class="mute"></div>
       <div id="recentBox" class="hidden">
         <label>最近接管的下载</label>
         <div id="recent"></div>
       </div>
-      <label class="row"><input id="autoSite" type="checkbox" /> 登录状态变化时自动同步此网站</label>
+      <details class="moreSync" style="margin-top:6px">
+        <summary class="mute" style="cursor:pointer">高级：手动同步 Cookie / 自动监听</summary>
+        <div style="margin-top:6px">
+          <button id="cookies" class="sec">手动同步此网站的登录 Cookie</button>
+          <div id="syncInfo" class="mute"></div>
+          <label class="row"><input id="autoSite" type="checkbox" /> 登录状态变化时自动同步此网站</label>
+        </div>
+      </details>
     </section>
 
     <section id="v-downloads" class="view hidden">
@@ -121,6 +128,9 @@
       </div>
       <label>此网站 · <span id="siteName"></span></label>
       <div id="siteToggles"></div>
+      <div style="margin-top:8px">
+        <button id="openCollageTools" class="sec" title="支持选择多张本地图片、拖入或粘贴图片，自动按原始尺寸排版或自由拼接">打开拼图工作台（支持本地图片）</button>
+      </div>
 <div id="pageSave" class="hidden">
         <label>页面保存</label>
         <div class="rowBtns">
@@ -155,7 +165,8 @@
     <textarea id="tkDeny" placeholder="drive.google.com"></textarea>
     <label>在这些网站点“发送当前页面”时，改发页面里识别到的视频流（每行一个；先把视频播放起来再发送）</label>
     <textarea id="streamSites" placeholder="example.com"></textarea>
-    <label class="row"><input id="tkNotify" type="checkbox" /> 接管成功时弹出通知</label>
+    <label class="row"><input id="tkHideUi" type="checkbox" /> 隐藏浏览器自带下载弹窗（Chrome / Edge 生效）</label>
+    <label class="row"><input id="tkNotify" type="checkbox" /> 接管成功时弹出系统通知（默认仅图标闪烁提示）</label>
     <button id="tkSave">保存</button>
     <button id="tkBack" class="sec">返回</button>
   </div>

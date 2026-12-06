@@ -12,7 +12,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v))
 
 test('manifest 权限基线：cookies 与 <all_urls> 是可选的', () => {
   assert.ok(!manifest.permissions.includes('cookies'))
-  assert.deepEqual(manifest.optional_permissions, ['cookies'])
+  assert.deepEqual(manifest.optional_permissions, ['cookies', 'downloads.ui'])
   assert.deepEqual(manifest.optional_host_permissions, ['<all_urls>'])
   // 安装时只索取本机清影的地址（后台要访问 127.0.0.1 的 API）
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'http://localhost/*'])

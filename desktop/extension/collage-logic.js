@@ -17,6 +17,29 @@
     return r === 90 || r === 270 ? { w: sh, h: sw } : { w: sw, h: sh }
   }
 
+  /** 求数值数组的中位数。 */
+  function median(arr) {
+    const a = (arr || []).filter((n) => Number.isFinite(n)).sort((x, y) => x - y)
+    if (!a.length) return 0
+    const m = Math.floor(a.length / 2)
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2
+  }
+
+  /** 根据图片数量和宽高比推荐最顺眼的默认排版方式。 */
+  function recommendLayout(items) {
+    const list = (items || []).filter((x) => x && x.w > 0 && x.h > 0)
+    if (list.length <= 1) return { mode: 'vertical', cols: 1 }
+    const ratios = list.map((x) => x.w / x.h)
+    const minR = Math.min(...ratios)
+    const maxR = Math.max(...ratios)
+    const avgR = ratios.reduce((s, r) => s + r, 0) / ratios.length
+    if (list.length <= 3 && avgR < 0.85) return { mode: 'horizontal', cols: list.length }
+    if ((list.length === 4 || list.length === 6 || list.length === 9) && maxR / Math.max(0.01, minR) <= 1.6) {
+      return { mode: 'grid', cols: list.length === 4 ? 2 : 3 }
+    }
+    return { mode: 'vertical', cols: Math.min(3, list.length) }
+  }
+
   /** 解析比例字符串（如 "4:3"）为宽/高比；"auto" 返回 0。 */
   function parseRatio(s) {
     if (!s || s === 'auto') return 0
@@ -41,44 +64,74 @@
 
     if (!list.length) return { canvasW: pad * 2 || 400, canvasH: pad * 2 || 300, boxes: [] }
 
+    const scale = clamp(num(opts.scale, 1), 0.25, 1)
+    const noUpscale = Boolean(opts.noUpscale)
     const eff = list.map((it) => ({ it, ...effectiveSize(it.w, it.h, it.rot) }))
+    const applyScale = (res) => {
+      if (scale >= 0.999) return res
+      return {
+        canvasW: Math.max(1, Math.round(res.canvasW * scale)),
+        canvasH: Math.max(1, Math.round(res.canvasH * scale)),
+        boxes: res.boxes.map((b) => ({
+          ...b,
+          x: Math.round(b.x * scale),
+          y: Math.round(b.y * scale),
+          w: Math.max(1, Math.round(b.w * scale)),
+          h: Math.max(1, Math.round(b.h * scale)),
+          labelY: b.labelY ? Math.round(b.labelY * scale) : 0,
+        })),
+      }
+    }
 
     if (mode === 'vertical') {
-      const base = opts.widthBase || 'custom'
+      const base = opts.widthBase || (opts.sizeMode === 'auto' ? 'original' : 'custom')
       let colW = clamp(Math.round(num(opts.targetWidth, 1080)), 120, 8000)
-      if (base === 'max') colW = Math.max(...eff.map((x) => x.w))
+      if (base === 'original' || base === 'max') colW = Math.max(...eff.map((x) => x.w))
       else if (base === 'min') colW = Math.min(...eff.map((x) => x.w))
+      else if (base === 'median') colW = Math.max(120, Math.round(median(eff.map((x) => x.w))))
       let y = pad
       const boxes = eff.map(({ it, w, h }) => {
-        const bh = Math.max(1, Math.round((h * colW) / w))
-        const box = { id: it.id, x: pad, y, w: colW, h: bh, fit: 'contain', labelY: labelH ? y + bh : 0 }
+        const keepNat = base === 'original' || (noUpscale && w < colW)
+        const bw = keepNat ? Math.min(w, colW) : colW
+        const bh = Math.max(1, Math.round((h * bw) / w))
+        const bx = pad + Math.round((colW - bw) / 2)
+        const box = { id: it.id, x: bx, y, w: bw, h: bh, fit: 'contain', labelY: labelH ? y + bh : 0 }
         y += bh + labelH + gap
         return box
       })
       const canvasH = Math.max(pad * 2 + 1, y - gap + pad)
-      return { canvasW: colW + pad * 2, canvasH, boxes }
+      return applyScale({ canvasW: colW + pad * 2, canvasH, boxes })
     }
 
     if (mode === 'horizontal') {
-      const base = opts.heightBase || 'custom'
+      const base = opts.heightBase || (opts.sizeMode === 'auto' ? 'original' : 'custom')
       let rowH = clamp(Math.round(num(opts.targetHeight, 1080)), 120, 8000)
-      if (base === 'max') rowH = Math.max(...eff.map((x) => x.h))
+      if (base === 'original' || base === 'max') rowH = Math.max(...eff.map((x) => x.h))
       else if (base === 'min') rowH = Math.min(...eff.map((x) => x.h))
+      else if (base === 'median') rowH = Math.max(120, Math.round(median(eff.map((x) => x.h))))
       let x = pad
       const boxes = eff.map(({ it, w, h }) => {
-        const bw = Math.max(1, Math.round((w * rowH) / h))
-        const box = { id: it.id, x, y: pad, w: bw, h: rowH, fit: 'contain', labelY: labelH ? pad + rowH : 0 }
+        const keepNat = base === 'original' || (noUpscale && h < rowH)
+        const bh = keepNat ? Math.min(h, rowH) : rowH
+        const bw = Math.max(1, Math.round((w * bh) / h))
+        const by = pad + Math.round((rowH - bh) / 2)
+        const box = { id: it.id, x, y: by, w: bw, h: bh, fit: 'contain', labelY: labelH ? pad + rowH : 0 }
         x += bw + gap
         return box
       })
       const canvasW = Math.max(pad * 2 + 1, x - gap + pad)
-      return { canvasW, canvasH: rowH + labelH + pad * 2, boxes }
+      return applyScale({ canvasW, canvasH: rowH + labelH + pad * 2, boxes })
     }
 
     if (mode === 'grid') {
       const cols = clamp(Math.round(num(opts.cols, Math.min(3, list.length))), 1, 12)
-      const totalW = clamp(Math.round(num(opts.targetWidth, 1440)), 240, 8000)
-      const cellW = Math.max(20, Math.floor((totalW - pad * 2 - gap * (cols - 1)) / cols))
+      let cellW
+      if (opts.sizeMode === 'auto') {
+        cellW = clamp(Math.round(median(eff.map((x) => x.w))), 80, 4000)
+      } else {
+        const totalW = clamp(Math.round(num(opts.targetWidth, 1440)), 240, 8000)
+        cellW = Math.max(20, Math.floor((totalW - pad * 2 - gap * (cols - 1)) / cols))
+      }
       const fixedRatio = parseRatio(opts.cellRatio)
       const avgRatio = fixedRatio || eff.reduce((s, x) => s + x.w / x.h, 0) / eff.length
       const cellH = Math.max(20, Math.round(cellW / clamp(avgRatio, 0.25, 4)))
@@ -93,13 +146,19 @@
       const rows = Math.ceil(eff.length / cols)
       const canvasW = pad * 2 + cols * cellW + (cols - 1) * gap
       const canvasH = pad * 2 + rows * (cellH + labelH) + Math.max(0, rows - 1) * gap
-      return { canvasW, canvasH, boxes }
+      return applyScale({ canvasW, canvasH, boxes })
     }
 
     // justified：等高行排（Google Photos 风格，保原始宽高比，每行左右对齐）
-    const totalW = clamp(Math.round(num(opts.targetWidth, 1440)), 240, 8000)
+    let targetRowH = clamp(Math.round(num(opts.rowHeight, 360)), 80, 2000)
+    let totalW = clamp(Math.round(num(opts.targetWidth, 1440)), 240, 8000)
+    if (opts.sizeMode === 'auto') {
+      targetRowH = clamp(Math.round(median(eff.map((x) => x.h))), 120, 2400)
+      const avgAsp = clamp(eff.reduce((s, x) => s + x.w / x.h, 0) / eff.length, 0.5, 2.5)
+      const perRow = clamp(Math.round(Math.sqrt(eff.length)), 2, 4)
+      totalW = clamp(Math.round(targetRowH * avgAsp * perRow + gap * (perRow - 1) + pad * 2), 480, 8000)
+    }
     const innerW = Math.max(100, totalW - pad * 2)
-    const targetRowH = clamp(Math.round(num(opts.rowHeight, 360)), 80, 2000)
     const justifyLast = opts.lastRow === 'justify'
 
     const rows = []
@@ -133,7 +192,7 @@
       y += h + labelH + gap
     }
     const canvasH = Math.max(pad * 2 + 1, y - gap + pad)
-    return { canvasW: totalW, canvasH, boxes }
+    return applyScale({ canvasW: totalW, canvasH, boxes })
   }
 
   /** 检查画布尺寸是否超过浏览器安全上限，返回缩放系数。 */
@@ -243,6 +302,8 @@
   globalThis.ccCollage = {
     MAX_EDGE,
     MAX_PIXELS,
+    median,
+    recommendLayout,
     effectiveSize,
     parseRatio,
     computeLayout,

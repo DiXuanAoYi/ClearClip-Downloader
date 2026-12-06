@@ -103,3 +103,10 @@ body.noscroll { overflow: hidden; }
 .c-warn { padding: 8px; border-radius: 8px; border: 1px solid var(--accline); background: var(--soft); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
 .c-export-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
 .c-export-btns button { margin: 0; padding: 8px; }
+#cStage { position: relative; }
+.c-drop-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.c-drop-empty.hidden { display: none; }
+.c-drop-card { max-width: 380px; text-align: center; padding: 28px 24px; border-radius: 14px; border: 2px dashed #4a6285; background: rgba(18, 28, 46, 0.82); color: #e8eef8; }
+.c-drop-card b { font-size: 16px; display: block; margin-bottom: 8px; }
+.c-drop-card p { margin: 0 0 16px; line-height: 1.5; }
+#collage.c-drop-active #cStage { outline: 3px dashed #3b82f6; outline-offset: -8px; }

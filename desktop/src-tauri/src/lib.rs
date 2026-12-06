@@ -297,6 +297,14 @@ pub fn run() {
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // `clearclip://wake`：浏览器扩展唤起，已经在运行就不抢焦点
+            if args.iter().any(|a| a.starts_with("clearclip://wake")) {
+                return;
+            }
+            if args.iter().any(|a| a.starts_with("clearclip://")) {
+                tray::show_main(app);
+                return;
+            }
             // `clearclip add <链接>` 交给已经在运行的这一个
             match cli::add_text(&args) {
                 Some(text) => {
@@ -535,12 +543,13 @@ pub fn run() {
                     let _ = phone::receive_trusted(&h, "cli", "cli", "命令行", text);
                 });
             }
-            // 开机自启时只在托盘运行
-            if std::env::args().any(|a| a == "--autostart") {
+            // 开机自启或静默唤起时只在托盘运行
+            if std::env::args().any(|a| a == "--autostart" || a.starts_with("clearclip://wake")) {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.hide();
                 }
             }
+            register_url_protocol();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -979,6 +988,29 @@ pub fn run() {
                 }
             }
         });
+}
+
+/// Windows 下把 `clearclip://` 自定义协议注册到当前用户（HKCU，无需管理员权限），
+/// 让浏览器扩展在清影关闭时也能一键唤起主程序（便携版同样生效）。
+fn register_url_protocol() {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(|| {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let Ok(exe) = std::env::current_exe() else { return };
+            let exe = exe.to_string_lossy().to_string();
+            let cmd_val = format!("\"{exe}\" \"%1\"");
+            let base = r"HKCU\Software\Classes\clearclip";
+            let run = |args: &[&str]| {
+                let _ = std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output();
+            };
+            run(&["add", base, "/ve", "/d", "URL:ClearClip Protocol", "/f"]);
+            run(&["add", base, "/v", "URL Protocol", "/d", "", "/f"]);
+            run(&["add", &format!(r"{base}\DefaultIcon"), "/ve", "/d", &format!("\"{exe}\",0"), "/f"]);
+            run(&["add", &format!(r"{base}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+        });
+    }
 }
 
 #[cfg(all(test, unix))]

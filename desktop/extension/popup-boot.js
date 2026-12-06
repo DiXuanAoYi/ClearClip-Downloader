@@ -65,6 +65,24 @@ async function runOnPage(action) {
   window.close()
 }
 $('openOverview').onclick = () => runOnPage('overview')
+const openCollageTab = () => {
+  api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') })
+  window.close()
+}
+if ($('openCollage')) $('openCollage').onclick = openCollageTab
+if ($('openCollageTools')) $('openCollageTools').onclick = openCollageTab
+if ($('wakeApp')) {
+  $('wakeApp').onclick = async () => {
+    msg('正在唤起清影桌面端…')
+    const ok = await wakeDesktop()
+    if (ok) {
+      await refreshConn()
+      msg('清影已启动并连接成功', 'ok')
+    } else {
+      msg('未检测到清影启动。请先手动打开一次清影（首次运行会自动注册 clearclip:// 协议），之后即可一键唤起。', 'err')
+    }
+  }
+}
 $('pickExclude').onclick = () => runOnPage('excludepick')
 $('startVsum').onclick = () => runOnPage('vsum')
 $('startSubLayer').onclick = () => runOnPage('sublayer')
@@ -115,12 +133,27 @@ $('send').onclick = async () => {
   const tab = await currentTab()
   if (!tab?.url?.startsWith('http')) return msg('当前页面不能发送', 'err')
   msg('发送中…')
-  try {
+  const doSend = async () => {
     const synced = await firstTimeSync(tab.url)
     const st = await streamForPage(tab)
-    if (st && !st.item) return msg('这个网站要先在页面里把视频播放起来，扩展才能识别到视频流；播放后再点“发送当前页面”。', 'err')
+    if (st && !st.item) return { err: '这个网站要先在页面里把视频播放起来，扩展才能识别到视频流；播放后再点“发送当前页面”。' }
     const r = st ? await sendUrl(sniffedPayload(st.item, tab.url, tab.title)) : await sendUrl(await tidyUrl(tab.url))
-    msg(r.state === 'pending_pair' ? '第一次使用：请在电脑上点“允许”完成配对' : (synced ? `已发送，并首次同步了 ${synced.count} 个 Cookie（${synced.site}）` : '已发送，清影会开始解析下载'), 'ok')
+    return { r, synced }
+  }
+  try {
+    let out
+    try {
+      out = await doSend()
+    } catch (e) {
+      if (e?.code !== 'offline') throw e
+      msg('清影未运行，正在尝试自动唤起…')
+      const woke = await wakeDesktop()
+      if (!woke) throw new Error('未能自动唤起清影。请先手动打开一次清影（首次运行会注册 clearclip:// 协议），之后即可自动唤起。')
+      await refreshConn()
+      out = await doSend()
+    }
+    if (out.err) return msg(out.err, 'err')
+    msg(out.r.state === 'pending_pair' ? '第一次使用：请在电脑上点“允许”完成配对' : (out.synced ? `已发送（已自动同步 ${out.synced.site} 登录状态）` : '已发送，清影会开始解析下载'), 'ok')
   } catch (e) {
     msg(e.message, 'err')
   }
@@ -152,8 +185,11 @@ $('save').onclick = async () => {
 }
 
 $('tkOn').onchange = async () => {
-  // 接管下载本身不需要网页权限；“按住 Alt 点击临时放行”要往网页里放一个小脚本，所以顺便申请（拒绝也照常开启）
-  if ($('tkOn').checked && !(await ccPerms.hasSites())) await grantSites()
+  // 接管下载本身不需要网页权限；“按住 Alt 点击临时放行”和“隐藏浏览器下载弹窗”按需申请（拒绝也照常开启）
+  if ($('tkOn').checked) {
+    if (!(await ccPerms.hasSites())) await grantSites()
+    await ccPerms.request({ permissions: ['downloads.ui'] }).catch(() => false)
+  }
   const cfg = await getTakeover()
   await api.storage.local.set({ takeover: { ...cfg, enabled: $('tkOn').checked } })
   renderTakeover()
@@ -170,6 +206,10 @@ $('tkDefaultTypes').onclick = () => {
   $('tkTypes').value = TAKEOVER_TYPES.join(', ')
 }
 $('tkSave').onclick = async () => {
+  const hideBrowserUi = $('tkHideUi') ? $('tkHideUi').checked : true
+  if ($('tkEnabled').checked && hideBrowserUi) {
+    await ccPerms.request({ permissions: ['downloads.ui'] }).catch(() => false)
+  }
   const lines = (id) => $(id).value.split(/[\s,;]+/)
   await api.storage.local.set({
     streamSites: streamFirstSites(lines('streamSites')),
@@ -181,6 +221,7 @@ $('tkSave').onclick = async () => {
       allowSites: lines('tkAllow'),
       denySites: lines('tkDeny'),
       notify: $('tkNotify').checked,
+      hideBrowserUi,
     }),
   })
   msg('已保存', 'ok')

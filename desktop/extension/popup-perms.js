@@ -21,8 +21,10 @@ async function renderPerms() {
   $('permSetBtn').classList.toggle('hidden', ok)
 }
 async function grantSites() {
-  const ok = await ccPerms.request(ccPerms.sitesRequest())
-  msg(ok ? '已授权访问网页，常驻功能马上生效' : '没有授权：常驻功能仍不可用。需要时再点“授权访问网页”', ok ? 'ok' : 'err')
+  // 一次性同时申请“网页访问 + Cookie”，之后点“发送当前页面”自动静默带 Cookie，不再逐站反复确认
+  let ok = await ccPerms.request({ permissions: ['cookies'], origins: ccPerms.sitesRequest().origins })
+  if (!ok) ok = await ccPerms.request(ccPerms.sitesRequest())
+  msg(ok ? '已授权访问网页与登录状态，发送页面时会自动同步 Cookie' : '没有授权：常驻功能仍不可用。需要时再点“授权访问网页”', ok ? 'ok' : 'err')
   renderPerms()
   return ok
 }
@@ -109,4 +111,5 @@ async function loadTakeoverForm() {
   $('tkDeny').value = cfg.denySites.join('\n')
   $('streamSites').value = streamFirstSites((await api.storage.local.get('streamSites')).streamSites).join('\n')
   $('tkNotify').checked = cfg.notify
+  if ($('tkHideUi')) $('tkHideUi').checked = cfg.hideBrowserUi !== false
 }

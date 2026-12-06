@@ -84,9 +84,16 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 /// yt-dlp 的公共参数：忽略用户配置、代理、Cookie、ffmpeg 位置。返回命令和临时 Cookie 文件（需保持存活到命令结束）。
 pub fn command(ctx: &Ctx<'_>, url: &str) -> AppResult<(tokio::process::Command, Option<CookieFile>)> {
+    command_opts(ctx, url, true, false)
+}
+
+fn command_opts(ctx: &Ctx<'_>, url: &str, use_cookies: bool, keep_warnings: bool) -> AppResult<(tokio::process::Command, Option<CookieFile>)> {
     let bin = ctx.ytdlp.clone().ok_or_else(|| AppError::new(ErrorKind::NeedUpdate, "这个网站需要 yt-dlp 组件。请在“设置 → 组件”中安装 yt-dlp 后重试。"))?;
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(["--ignore-config", "--no-warnings", "--no-color", "--socket-timeout", "20"]);
+    cmd.args(["--ignore-config", "--no-color", "--socket-timeout", "20"]);
+    if !keep_warnings {
+        cmd.arg("--no-warnings");
+    }
     if let Some(proxy) = proxy_arg(ctx, url) {
         cmd.args(["--proxy", &proxy]);
     }
@@ -97,7 +104,7 @@ pub fn command(ctx: &Ctx<'_>, url: &str) -> AppResult<(tokio::process::Command, 
     if let Some(r) = super::rss::fragment_hints(url).get("cc-referer").filter(|r| Url::parse(r).is_ok()) {
         cmd.args(["--referer", r]);
     }
-    let cookie_file = CookieFile::create(ctx.cookies, url);
+    let cookie_file = if use_cookies { CookieFile::create(ctx.cookies, url) } else { None };
     if let Some(cf) = &cookie_file {
         cmd.arg("--cookies").arg(&cf.path);
     }
@@ -105,6 +112,13 @@ pub fn command(ctx: &Ctx<'_>, url: &str) -> AppResult<(tokio::process::Command, 
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     Ok((cmd, cookie_file))
+}
+
+fn is_youtube_url(url: &str) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| h == "youtu.be" || h == "youtube.com" || h.ends_with(".youtube.com"))
 }
 
 /// 按分流规则得到 yt-dlp 的 `--proxy` 参数：直连传空字符串（禁止使用环境变量里的代理），系统代理不传。
@@ -120,7 +134,7 @@ fn proxy_arg(ctx: &Ctx<'_>, url: &str) -> Option<String> {
 pub async fn resolve(ctx: &Ctx<'_>, url: &str) -> AppResult<MediaInfo> {
     // YouTube 频道首页不带标签时，yt-dlp 返回的是标签列表；默认取“视频”标签
     let url = &super::listing::normalize_url(url);
-    let (mut cmd, cookie_file) = command(ctx, url)?;
+    let (mut cmd, cookie_file) = command_opts(ctx, url, true, true)?;
     cmd.args(["-J", "--flat-playlist", "--"]).arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output())
         .await
@@ -129,6 +143,23 @@ pub async fn resolve(ctx: &Ctx<'_>, url: &str) -> AppResult<MediaInfo> {
     if let Some(cf) = &cookie_file {
         cf.merge_back(ctx.cookies);
     }
+    let out = if !out.status.success()
+        && cookie_file.is_some()
+        && is_youtube_url(url)
+        && String::from_utf8_lossy(&out.stderr).to_ascii_lowercase().contains("requested format is not available")
+    {
+        // YouTube 带 Cookie 时 yt-dlp 会跳过免登录客户端（如 android_vr），若缺 JS 运行时或被 SABR 限制易报格式不可用；
+        // 对公开视频自动回退一次无 Cookie 解析。
+        log::warn!("yt-dlp YouTube 带 Cookie 报格式不可用，自动回退无 Cookie 重试");
+        let (mut retry, _) = command_opts(ctx, url, false, true)?;
+        retry.args(["-J", "--flat-playlist", "--"]).arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+        match tokio::time::timeout(RESOLVE_TIMEOUT, retry.output()).await {
+            Ok(Ok(o)) if o.status.success() => o,
+            _ => out,
+        }
+    } else {
+        out
+    };
     if !out.status.success() {
         return Err(classify_stderr(&String::from_utf8_lossy(&out.stderr)));
     }
@@ -186,8 +217,18 @@ pub fn classify_stderr(stderr: &str) -> AppError {
         ErrorKind::Other
     };
     let mut msg = if msg.is_empty() { "yt-dlp 解析失败".to_string() } else { format!("yt-dlp：{msg}") };
+    let full_lower = stderr.to_ascii_lowercase();
     if lower.contains("not a bot") {
         msg.push_str("\n这是 YouTube 的“确认不是机器人”检查：请先在浏览器里登录 YouTube，再用清影扩展同步该网站的 Cookie（扩展“工具”→ 同步 Cookie），然后重试；换网络/关掉代理也可能有帮助。");
+    }
+    if lower.contains("requested format is not available") {
+        if full_lower.contains("javascript runtime") || full_lower.contains("ejs") || full_lower.contains("n challenge") || full_lower.contains("sabr") {
+            msg.push_str(
+                "\nYouTube 新接口需要新版 yt-dlp 与 JS 运行时（Deno / Node.js）：请先在「设置 → 组件」中更新 yt-dlp，并确认系统已安装 Node.js 或 Deno 后重试。",
+            );
+        } else {
+            msg.push_str("\n未找到可下载的音视频格式：请先在「设置 → 组件」中将 yt-dlp 更新到最新版；若已同步该网站 Cookie，也可尝试重新登录或检查视频是否仅限会员/地区。");
+        }
     }
     if kind == ErrorKind::Unsupported {
         msg.push_str("\n这个页面的源码里没有找到视频地址（多半是播放时才通过接口取到）。可以在装了清影扩展的浏览器里打开这个页面并播放，再用扩展“页面媒体总览”里嗅探到的 m3u8 / mp4 发送给清影；如果是站点自己的加密或签名接口，清影下不了。");

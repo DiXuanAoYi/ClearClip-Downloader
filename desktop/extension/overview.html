@@ -85,15 +85,26 @@
         <div class="c-head">
           <b id="cCount">图片顺序</b>
           <div class="c-sort">
+            <button id="cAddLocal" type="button" class="small" title="从电脑选择多张本地图片加入拼图">+ 本地图片</button>
             <button id="cSortOrig" type="button" class="sec small">原序</button>
             <button id="cSortSize" type="button" class="sec small">尺寸</button>
             <button id="cSortName" type="button" class="sec small">名称</button>
           </div>
+          <input id="cLocalFiles" type="file" accept="image/*" multiple hidden />
         </div>
         <div id="cList"></div>
       </aside>
       <main id="cCenter">
-        <div id="cStage"><canvas id="cCanvas"></canvas></div>
+        <div id="cStage">
+          <canvas id="cCanvas"></canvas>
+          <div id="cDropEmpty" class="c-drop-empty hidden">
+            <div class="c-drop-card">
+              <b>添加图片开始拼接</b>
+              <p class="mute">支持选择本地图片、直接拖入图片文件，或按 Ctrl+V 粘贴剪贴板图片</p>
+              <button id="cDropPick" type="button">选择本地图片</button>
+            </div>
+          </div>
+        </div>
         <div id="cSelBar" class="hidden">
           <span id="cSelName" class="mute"></span>
           <span class="grow"></span>
@@ -117,23 +128,42 @@
             <button type="button" data-mode="grid">规整宫格</button>
             <button type="button" data-mode="justified">智能砖墙</button>
           </div>
+          <div class="c-form" style="margin-bottom:8px">
+            <label>画布尺寸
+              <select id="cSizeMode">
+                <option value="auto">原始尺寸自适应（推荐）</option>
+                <option value="wechat">微信长图（1080px）</option>
+                <option value="xhs">小红书（1242px）</option>
+                <option value="hd">高清横版（1920px）</option>
+                <option value="custom">自定义像素</option>
+              </select>
+            </label>
+            <label>输出倍率
+              <select id="cScale">
+                <option value="1">1× 原分辨率</option>
+                <option value="0.75">0.75× 适中体积</option>
+                <option value="0.5">0.5× 轻量分享</option>
+              </select>
+            </label>
+          </div>
           <div id="cOptVert" class="c-form">
-            <label>宽度基准 <select id="cWidthBase"><option value="custom">自定义宽度</option><option value="max">按最宽图</option><option value="min">按最窄图</option></select></label>
+            <label>宽度基准 <select id="cWidthBase"><option value="original">原图尺寸不缩放</option><option value="max">按最宽图对齐</option><option value="median">按中位数宽对齐</option><option value="min">按最窄图对齐</option><option value="custom">自定义宽度</option></select></label>
             <label>目标宽度 (px) <input id="cTargetW" type="number" min="120" max="8000" step="20" value="1080" /></label>
+            <label class="row"><input id="cNoUpscale" type="checkbox" checked /> 不放大小图（防止低清图变糊）</label>
           </div>
           <div id="cOptHoriz" class="c-form hidden">
-            <label>高度基准 <select id="cHeightBase"><option value="custom">自定义高度</option><option value="max">按最高图</option><option value="min">按最矮图</option></select></label>
+            <label>高度基准 <select id="cHeightBase"><option value="original">原图尺寸不缩放</option><option value="max">按最高图对齐</option><option value="median">按中位数高对齐</option><option value="min">按最矮图对齐</option><option value="custom">自定义高度</option></select></label>
             <label>目标高度 (px) <input id="cTargetH" type="number" min="120" max="8000" step="20" value="1080" /></label>
           </div>
           <div id="cOptGrid" class="c-form hidden">
             <label>列数 <input id="cCols" type="number" min="1" max="12" value="3" /></label>
-            <label>总宽度 (px) <input id="cGridW" type="number" min="240" max="8000" step="20" value="1440" /></label>
+            <label id="cGridWBox">总宽度 (px) <input id="cGridW" type="number" min="240" max="8000" step="20" value="1440" /></label>
             <label>单元格比例 <select id="cCellRatio"><option value="auto">自动均值</option><option value="1:1">1:1 方形</option><option value="4:3">4:3</option><option value="16:9">16:9</option><option value="3:4">3:4 竖版</option></select></label>
             <label>图片填充 <select id="cFit"><option value="cover">铺满裁切</option><option value="contain">完整留白</option></select></label>
           </div>
           <div id="cOptJust" class="c-form hidden">
-            <label>总宽度 (px) <input id="cJustW" type="number" min="240" max="8000" step="20" value="1440" /></label>
-            <label>目标行高 (px) <input id="cRowH" type="number" min="80" max="2000" step="20" value="360" /></label>
+            <label id="cJustWBox">总宽度 (px) <input id="cJustW" type="number" min="240" max="8000" step="20" value="1440" /></label>
+            <label id="cRowHBox">目标行高 (px) <input id="cRowH" type="number" min="80" max="2000" step="20" value="360" /></label>
             <label>末行对齐 <select id="cLastRow"><option value="left">自然左对齐</option><option value="justify">拉伸填满</option></select></label>
           </div>
         </div>

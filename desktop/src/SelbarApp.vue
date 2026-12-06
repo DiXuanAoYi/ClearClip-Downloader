@@ -4,11 +4,14 @@ import type { UnlistenFn } from '@tauri-apps/api/event'
 import { api, errorText } from './api'
 import type { SelbarPayload } from './types'
 import { useLanguage } from './i18n/useLanguage'
+import { useAppStore } from './stores/app'
 
+const app = useAppStore()
 useLanguage()
 
 const payload = ref<SelbarPayload | null>(null)
 const msg = ref('')
+const copied = ref(false)
 const cardTitle = ref('')
 const cardBody = ref('')
 const cardErr = ref(false)
@@ -18,6 +21,7 @@ const wrapEl = ref<HTMLElement | null>(null)
 let jobId = 0
 let unlisten: UnlistenFn | undefined
 let msgTimer: number | undefined
+let hideTimer: number | undefined
 
 function say(t: string) {
   msg.value = t
@@ -47,7 +51,17 @@ function resetCard() {
 async function doCopy() {
   try {
     const ok = await api.selbarCopy()
-    if (!ok) say('未取到选中文字')
+    if (!ok) {
+      say('未取到选中文字')
+      return
+    }
+    copied.value = true
+    fit()
+    window.clearTimeout(hideTimer)
+    hideTimer = window.setTimeout(() => {
+      copied.value = false
+      void api.selbarHide().catch(() => {})
+    }, 550)
   } catch (e) {
     say(errorText(e))
   }
@@ -173,8 +187,11 @@ onMounted(async () => {
   document.documentElement.style.background = 'transparent'
   document.body.style.background = 'transparent'
   window.addEventListener('keydown', onKey)
+  await app.load().catch(() => {})
   payload.value = await api.selbarState().catch(() => null)
   unlisten = await api.onSelbarShow((p) => {
+    window.clearTimeout(hideTimer)
+    copied.value = false
     payload.value = p
     resetCard()
   })
@@ -183,6 +200,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
+  window.clearTimeout(msgTimer)
+  window.clearTimeout(hideTimer)
   unlisten?.()
   if (jobId) void api.writeCancel(jobId).catch(() => {})
 })
@@ -192,7 +211,7 @@ onBeforeUnmount(() => {
   <div class="stage">
     <div ref="wrapEl" class="wrap">
       <div class="bar">
-        <button type="button" class="copy" title="复制选中的文字（保留原有换行）" @click="doCopy">复制</button>
+        <button type="button" class="copy" :class="{ ok: copied }" title="复制选中的文字（保留原有换行）" @click="doCopy">{{ copied ? '✓ 已复制' : '复制' }}</button>
         <span class="sep" />
         <button type="button" title="翻译选中文字" @click="doAi('translate')">翻译</button>
         <button type="button" title="解释选中内容" @click="doAi('explain')">释义</button>
@@ -248,6 +267,7 @@ html, body, #app { background: transparent !important; overflow: hidden; margin:
 }
 .bar button:hover { background: var(--cc-acc-soft); }
 .bar button.copy { color: var(--cc-acc-text); font-weight: 700; }
+.bar button.copy.ok { color: var(--cc-ok); }
 .bar button.copy:hover { background: var(--cc-acc-soft); }
 .bar button.mute { color: var(--cc-mute); padding: 4px 6px; }
 .bar .sep { width: 1px; height: 14px; background: var(--cc-line-strong); margin: 0 2px; }

@@ -87,21 +87,55 @@ async function syncCookies(pageUrl, label, auto = false) {
   return r
 }
 
+const AUTO_COOKIE_TTL_MS = 30 * 60 * 1000
+
 /**
- * 第一次把某个网站的页面发给清影前，顺手同步一次这个网站的登录 Cookie（需要登录才能下载 / 读字幕的网站就不用再手动点）。
- * 以前同步过的、没有 Cookie 的、同步失败的都安静跳过，不影响发送。存储里 autoFirstSync 设为 false 可关闭。
+ * 点「发送当前页面」前顺手静默同步该网站的登录 Cookie：
+ * - 从未同步过，或距离上次同步已超过 30 分钟时自动刷新一次；
+ * - 没授权 Cookie 权限、没有 Cookie 或同步失败都安静跳过，不打断发送。
+ * 存储里 autoFirstSync 设为 false 可关闭。
  */
 async function firstTimeSync(pageUrl) {
   try {
     const u = new URL(pageUrl)
     if (!/^https?:$/.test(u.protocol)) return null
+    const site = registrable(u.hostname)
     const { autoFirstSync, lastSync = {} } = await api.storage.local.get(['autoFirstSync', 'lastSync'])
-    if (autoFirstSync === false || lastSync[registrable(u.hostname)]) return null
-    return await syncCookies(pageUrl)
+    if (autoFirstSync === false) return null
+    if (lastSync[site] && Date.now() - lastSync[site] < AUTO_COOKIE_TTL_MS) return null
+    return await syncCookies(pageUrl, '', true)
   } catch (e) {
     logErr('firstTimeSync', e)
     return null
   }
+}
+
+/**
+ * 通过 clearclip://wake 自定义协议唤起已关闭的桌面端主程序，并轮询等待本机接口就绪（最多约 6 秒）。
+ */
+async function wakeDesktop(timeoutMs = 6000) {
+  let tmpTab = null
+  try {
+    if (api.tabs?.create) {
+      tmpTab = await api.tabs.create({ url: 'clearclip://wake', active: false })
+      setTimeout(() => {
+        if (tmpTab?.id != null) api.tabs.remove(tmpTab.id).catch(() => {})
+      }, 1500)
+    }
+  } catch (e) {
+    logErr('wakeDesktop', e)
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 500))
+    try {
+      await call('/api/ping')
+      return true
+    } catch {
+      /* 继续等主程序启动 */
+    }
+  }
+  return false
 }
 
 /** 检查清影是否在运行、设置是否正确。返回 { ok, message } */

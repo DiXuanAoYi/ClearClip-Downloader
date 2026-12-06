@@ -199,53 +199,91 @@ function markHandled(url) {
   })
 }
 
-async function takeOver(item) {
-  const cfg = await getTakeover()
-  if (!cfg.enabled || (await takeoverBypassed())) return
-  // 扩展发起的下载（包括我们自己交还给浏览器的）不接管
-  if (item.byExtensionId) return
-  // 只处理刚开始的新下载：浏览器启动时重新报出来的历史下载（已完成 / 做了一半的）不能碰
-  if (!isFreshDownload(item, Date.now())) return
-  const cur = await settledItem(item)
-  if (!cur || cur.byExtensionId) return
-  if (!isFreshDownload(cur, Date.now())) return
-  const info = { ...cur, fileSize: cur.totalBytes > 0 ? cur.totalBytes : cur.fileSize, byExtension: !!cur.byExtensionId }
-  if (!shouldTake(cfg, info).take) return
-  const url = info.finalUrl || info.url
-  if (await wasHandled(url)) return
+const takingIds = new Set()
 
-  // 清影没开 / 没配对：别取消浏览器的下载，让它照常下，也不提示“已交还”
+/** 按接管设置控制浏览器自带下载弹窗（Chrome / Edge 117+ 需 downloads.ui 可选权限；不支持的浏览器静默忽略）。 */
+async function syncDownloadUi() {
+  const dl = api.downloads
+  if (!dl?.setUiOptions && !dl?.setShelfEnabled) return
   try {
-    await call('/api/ping')
-  } catch {
-    return
+    const cfg = await getTakeover()
+    const { pausedUntil = 0 } = await api.storage.local.get('pausedUntil')
+    const hide = cfg.enabled && cfg.hideBrowserUi !== false && Date.now() >= pausedUntil
+    const ok = await ccPerms.has({ permissions: ['downloads.ui'] })
+    if (!ok && hide) return
+    if (dl.setUiOptions) await dl.setUiOptions({ enabled: !hide })
+    else if (dl.setShelfEnabled) dl.setShelfEnabled(!hide)
+  } catch (e) {
+    logErr('syncDownloadUi', e)
   }
+}
 
-  // 先停掉浏览器自己的下载，再交给清影；清影没接住就交还给浏览器
+async function takeOver(item, fromDetermining = false) {
+  if (!item || takingIds.has(item.id)) return
+  takingIds.add(item.id)
   try {
-    await api.downloads.cancel(item.id)
-  } catch {
-    return // 已经完成或无法取消：留给浏览器
-  }
-  // 确认真的是被我们取消的（而不是已经下完）再清理；下完了的文件绝不删
-  const [after] = await api.downloads.search({ id: item.id }).catch(() => [])
-  if (!after || after.state === 'complete') return
-  try {
-    await api.downloads.erase({ id: item.id })
-    if (after.state !== 'complete') await api.downloads.removeFile?.(item.id)
-  } catch (e) {
-    logErr('takeOver erase', e) // 部分浏览器取消后没有文件可删
-  }
-  await markHandled(url)
-  const name = String(cur.filename || '').split(/[\\/]/).pop()
-  try {
-    const r = await grabUrl(info)
-    await rememberGrab({ url, name, ok: true })
-    if (cfg.notify) notify('已交给清影下载', r.fileNames?.[0] || name || shortUrl(info.url))
-  } catch (e) {
-    await rememberGrab({ url, name, ok: false })
-    notify('清影没有接住这个下载，已交还给浏览器', e.message)
-    await giveBack(info.url, name)
+    const cfg = await getTakeover()
+    if (!cfg.enabled || (await takeoverBypassed())) return
+    // 扩展发起的下载（包括我们自己交还给浏览器的）不接管
+    if (item.byExtensionId) return
+    // 只处理刚开始的新下载：浏览器启动时重新报出来的历史下载（已完成 / 做了一半的）不能碰
+    if (!isFreshDownload(item, Date.now())) return
+    const quickInfo = { ...item, fileSize: item.totalBytes > 0 ? item.totalBytes : item.fileSize, byExtension: !!item.byExtensionId }
+    let cur = item
+    let info = quickInfo
+    // 能直接凭网址扩展名或 onDeterminingFilename 判定的，立即拦截取消，避免浏览器先弹出下载气泡
+    if (!fromDetermining && !shouldTake(cfg, quickInfo).take) {
+      cur = await settledItem(item)
+      if (!cur || cur.byExtensionId) return
+      if (!isFreshDownload(cur, Date.now())) return
+      info = { ...cur, fileSize: cur.totalBytes > 0 ? cur.totalBytes : cur.fileSize, byExtension: !!cur.byExtensionId }
+      if (!shouldTake(cfg, info).take) return
+    } else if (!shouldTake(cfg, info).take) {
+      return
+    }
+    const url = info.finalUrl || info.url
+    if (await wasHandled(url)) return
+
+    // 清影没开 / 没配对：别取消浏览器的下载，让它照常下，也不提示“已交还”
+    try {
+      await call('/api/ping')
+    } catch {
+      return
+    }
+
+    // 先停掉浏览器自己的下载，再交给清影；清影没接住就交还给浏览器
+    try {
+      await api.downloads.cancel(item.id)
+    } catch {
+      return // 已经完成或无法取消：留给浏览器
+    }
+    // 确认真的是被我们取消的（而不是已经下完）再清理；下完了的文件绝不删
+    const [after] = await api.downloads.search({ id: item.id }).catch(() => [])
+    if (!after || after.state === 'complete') return
+    try {
+      await api.downloads.erase({ id: item.id })
+      if (after.state !== 'complete') await api.downloads.removeFile?.(item.id)
+    } catch (e) {
+      logErr('takeOver erase', e) // 部分浏览器取消后没有文件可删
+    }
+    await markHandled(url)
+    const name = String(cur.filename || '').split(/[\\/]/).pop()
+    try {
+      const r = await grabUrl(info)
+      await rememberGrab({ url, name, ok: true })
+      if (cfg.notify) {
+        notify('已交给清影下载', r.fileNames?.[0] || name || shortUrl(info.url))
+      } else {
+        const [tab] = await api.tabs.query({ active: true, currentWindow: true }).catch(() => [])
+        if (tab?.id != null) await flashBadge(tab.id, true)
+      }
+    } catch (e) {
+      await rememberGrab({ url, name, ok: false })
+      notify('清影没有接住这个下载，已交还给浏览器', e.message)
+      await giveBack(info.url, name)
+    }
+  } finally {
+    setTimeout(() => takingIds.delete(item.id), 3000)
   }
 }
 
@@ -259,8 +297,21 @@ async function giveBack(url, name) {
 
 if (api.downloads) {
   api.downloads.onCreated.addListener((item) => {
-    takeOver(item).catch((e) => console.warn('takeover failed', e))
+    takeOver(item, false).catch((e) => console.warn('takeover failed', e))
   })
+  // Chrome / Edge：文件名刚确定时立即拦截（比 onCreated 更早拿到服务器下发的文件名）
+  if (api.downloads.onDeterminingFilename?.addListener) {
+    api.downloads.onDeterminingFilename.addListener((item, suggest) => {
+      try { suggest() } catch { /* ignore */ }
+      takeOver(item, true).catch((e) => console.warn('takeover determining failed', e))
+    })
+  }
+  api.storage?.onChanged?.addListener((ch, area) => {
+    if (area === 'local' && ('takeover' in ch || 'pausedUntil' in ch)) syncDownloadUi()
+  })
+  api.permissions?.onAdded?.addListener(() => syncDownloadUi())
+  api.permissions?.onRemoved?.addListener(() => syncDownloadUi())
+  syncDownloadUi()
 }
 
 // ---------- 视频嗅探 ----------
