@@ -295,7 +295,7 @@ pub async fn selbar_copy(app: AppHandle) -> AppResult<bool> {
         !text.is_empty()
     })
     .await
-    .map_err(|e| AppError::internal(format!("复制失败：{e}")))?;
+    .map_err(|e| AppError::msg(format!("复制失败：{e}")))?;
     hide(&app);
     Ok(ok)
 }
@@ -303,14 +303,13 @@ pub async fn selbar_copy(app: AppHandle) -> AppResult<bool> {
 #[tauri::command]
 pub async fn selbar_resolve(app: AppHandle) -> AppResult<String> {
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false).0).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))
+    tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false).0).await.map_err(|e| AppError::msg(format!("取词失败：{e}")))
 }
 
 #[tauri::command]
 pub async fn selbar_excerpt(app: AppHandle) -> AppResult<bool> {
     let app2 = app.clone();
-    let (raw, _, exe) =
-        tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))?;
+    let (raw, _, exe) = tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::msg(format!("取词失败：{e}")))?;
     if raw.is_empty() {
         return Ok(false);
     }
@@ -325,7 +324,7 @@ pub async fn selbar_excerpt(app: AppHandle) -> AppResult<bool> {
 pub async fn selbar_write(app: AppHandle) -> AppResult<bool> {
     let app2 = app.clone();
     let (raw, hwnd, exe) =
-        tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::internal(format!("取词失败：{e}")))?;
+        tauri::async_runtime::spawn_blocking(move || resolve_text(&app2, false)).await.map_err(|e| AppError::msg(format!("取词失败：{e}")))?;
     hide(&app);
     if raw.is_empty() {
         return Ok(false);
@@ -353,12 +352,12 @@ pub fn selbar_off_app(app: AppHandle) -> AppResult<String> {
         return Ok(String::new());
     }
     let st = app.state::<Arc<AppState>>();
-    let mut cfg = st.settings_raw();
-    if !cfg.selbar.app_off(&exe) {
-        cfg.selbar.off_apps.push(exe.clone());
-        cfg.selbar.sanitize();
-        st.save_settings(cfg)?;
-    }
+    st.update_settings(|cfg| {
+        if !cfg.selbar.app_off(&exe) {
+            cfg.selbar.off_apps.push(exe.clone());
+            cfg.selbar.sanitize();
+        }
+    })?;
     hide(&app);
     Ok(exe)
 }
