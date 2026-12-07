@@ -243,8 +243,9 @@ async function takeOver(item, fromDetermining = false) {
     const quickInfo = { ...item, fileSize: item.totalBytes > 0 ? item.totalBytes : item.fileSize, byExtension: !!item.byExtensionId }
     let cur = item
     let info = quickInfo
-    // 能直接凭网址扩展名或 onDeterminingFilename 判定的，立即拦截取消，避免浏览器先弹出下载气泡
-    if (!fromDetermining && !shouldTake(cfg, quickInfo).take) {
+    // 未拿到真实文件名时（例如 Firefox 的 onCreated，或尚未解析完 Content-Disposition），
+    // 必须先等浏览器拿到 filename 再拦截，否则发给清影会丢文件名落成 .bin
+    if (!fromDetermining && (!cur.filename || !shouldTake(cfg, quickInfo).take)) {
       cur = await settledItem(item)
       if (!cur || cur.byExtensionId) return
       if (!isFreshDownload(cur, Date.now())) return
@@ -308,14 +309,17 @@ async function giveBack(url, name) {
 }
 
 if (api.downloads) {
-  api.downloads.onCreated.addListener((item) => {
-    takeOver(item, false).catch((e) => console.warn('takeover failed', e))
-  })
-  // Chrome / Edge：文件名刚确定时立即拦截（比 onCreated 更早拿到服务器下发的文件名）
+  // Chrome / Edge：统一在 onDeterminingFilename 拦截——此时服务器 Content-Disposition 文件名已确定，
+  // 且仍在写盘和弹出下载气泡之前；避免 onCreated 抢跑把空 filename 发给清影导致全变成 .bin。
   if (api.downloads.onDeterminingFilename?.addListener) {
     api.downloads.onDeterminingFilename.addListener((item, suggest) => {
       try { suggest() } catch { /* ignore */ }
       takeOver(item, true).catch((e) => console.warn('takeover determining failed', e))
+    })
+  } else {
+    // Firefox 等不支持 onDeterminingFilename 的浏览器回退到 onCreated + settledItem
+    api.downloads.onCreated.addListener((item) => {
+      takeOver(item, false).catch((e) => console.warn('takeover failed', e))
     })
   }
   api.storage?.onChanged?.addListener((ch, area) => {
