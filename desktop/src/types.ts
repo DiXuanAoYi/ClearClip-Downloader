@@ -1063,12 +1063,56 @@ export interface Settings {
   floatBall: boolean
 }
 
+export type ActionOutput = 'view' | 'replace' | 'continue'
+export type ActionKind = 'code' | 'question' | 'foreign' | 'longzh' | 'any'
+export type ActionSurface = 'selbar' | 'write'
+
+/** 划词浮窗与清影写作共用的操作定义 */
+export interface ActionDef {
+  id: string
+  name: string
+  icon: string
+  prompt: string
+  output: ActionOutput
+  builtin: boolean
+  pinned: boolean
+  hidden: boolean
+  order: number
+  apps: string[]
+  kinds: ActionKind[]
+  hotkey: string
+  surfaces: ActionSurface[]
+}
+
+/** 统一后端执行操作请求 */
+export interface ActionRunReq {
+  actionId: string
+  text: string
+  app?: string
+  extra?: string
+  lang?: string
+  target?: string
+  tone?: string
+  format?: string
+  customFormat?: string
+  persona?: string
+  candidates?: number
+  modifier?: '' | 'retry' | 'shorter' | 'formal'
+  promptOverride?: string
+}
+
 /** 全局划词浮窗（桌面端）设置 */
 export interface SelbarSettings {
   enabled: boolean
   clipboardFallback: boolean
   hotkey: string
   offApps: string[]
+  /** 允许结果卡片在可写位置显示“替换原文”（默认关闭） */
+  replaceEnabled?: boolean
+  /** 发送给 AI 前检测密码/卡号/密钥等敏感内容并提示确认（默认开启） */
+  sensitiveGuard?: boolean
+  /** 用户覆盖项与自定义操作 */
+  actions?: ActionDef[]
 }
 
 /** 全局划词浮窗状态负载 */
@@ -1078,6 +1122,9 @@ export interface SelbarPayload {
   app: string
   hasText: boolean
   seq: number
+  canReplace?: boolean
+  sensitiveHint?: string
+  autoAction?: string
 }
 
 /** 写作浮窗（桌面端入口）的设置 */

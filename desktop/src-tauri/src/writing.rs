@@ -42,6 +42,10 @@ pub struct Opts {
     pub reply: Reply,
     /// 人设（action = persona）：见 `writepersona`
     pub persona: String,
+    /// 自定义操作或改写内置提示词时由 `actions::build_vsum_req` 渲染好的提示词
+    pub custom_prompt: String,
+    /// `custom_prompt` 是否已经把 `{text}` 嵌入其中（若为 true，直接作为用户消息发送）
+    pub custom_prompt_has_text: bool,
 }
 
 /// “帮我回”：对方是谁 × 我的意思 × 怎么说（语气走 `Opts.tone`）。
@@ -90,7 +94,7 @@ pub struct Fact {
     pub url: String,
 }
 
-pub const ACTIONS: [&str; 21] = [
+pub const ACTIONS: [&str; 27] = [
     "persona",
     "reply",
     "tweak",
@@ -112,6 +116,12 @@ pub const ACTIONS: [&str; 21] = [
     "apologetic",
     "sincere",
     "concise",
+    "expand",
+    "explain",
+    "answer",
+    "explain_code",
+    "define",
+    "custom",
 ];
 
 pub fn check_opts(kind: &str, text: &str, o: &Opts) -> AppResult<()> {
@@ -156,6 +166,14 @@ pub fn check_opts(kind: &str, text: &str, o: &Opts) -> AppResult<()> {
     if kind == "write" && o.action == "tweak" && !TWEAKS.contains(&o.reply.tweak.as_str()) {
         return Err(AppError::invalid("不支持的微调方式"));
     }
+    if kind == "write" && o.action == "custom" {
+        if o.custom_prompt.trim().is_empty() {
+            return Err(AppError::invalid("自定义操作的提示词不能为空。"));
+        }
+        if o.custom_prompt.chars().count() > 8000 {
+            return Err(AppError::invalid("自定义提示词太长（上限 8000 字）。"));
+        }
+    }
     for (s, max) in [(&o.custom_format, 200), (&o.custom_tone, 200), (&o.extra, 900), (&o.reply.detail, 200), (&o.reply.received, 4000)] {
         if s.chars().count() > max {
             return Err(AppError::invalid(format!("自定义要求太长（上限 {max} 字）。")));
@@ -189,6 +207,18 @@ fn action_line(o: &Opts) -> String {
         "apologetic" => "Make the text sincerely apologetic and take responsibility without excess.".into(),
         "sincere" => "Make the text more sincere and genuine.".into(),
         "concise" => "Make the text concise: cut filler and repetition, keep every important point.".into(),
+        "expand" => "Expand the text naturally with clear elaboration and smooth transitions while keeping the original meaning and voice. Do not invent facts, names or numbers.".into(),
+        "explain" => "Explain the core meaning, background and key points of the text clearly in Chinese. Briefly clarify any specialist terms.".into(),
+        "answer" => "Answer the question directly and accurately: give the conclusion first, then concise supporting reasons or steps.".into(),
+        "explain_code" => "Explain what this code does, its main logic, inputs/outputs, and notable edge cases or risks in clear Chinese bullet points.".into(),
+        "define" => "Explain the meaning, part of speech, and common usage of this word or phrase, with 1-2 short example sentences.".into(),
+        "custom" => {
+            if o.custom_prompt_has_text {
+                "Follow the user's instruction accurately and directly. Return only the requested result without meta commentary.".into()
+            } else {
+                o.custom_prompt.trim().to_string()
+            }
+        }
         "reply" => reply_lines(&o.reply),
         "persona" => crate::writepersona::action_line(&o.persona),
         "tweak" => format!(
@@ -400,7 +430,7 @@ pub fn system_prompt(o: &Opts) -> String {
         "You are a careful writing assistant inside a text box. Return ONLY the resulting text: no explanations, no quotation marks around it, no markdown fences, no preface.".to_string(),
         action_line(o),
     ];
-    if o.action != "translate" {
+    if !matches!(o.action.as_str(), "translate" | "explain" | "answer" | "explain_code" | "define" | "custom") {
         lines.push("Write in the same language as the input text.".into());
     }
     lines.extend(length_line(&o.length).map(str::to_string));
@@ -410,7 +440,7 @@ pub fn system_prompt(o: &Opts) -> String {
     if !o.extra.trim().is_empty() {
         lines.push(format!("Extra request from the user: {}", o.extra.trim()));
     }
-    if !matches!(o.action.as_str(), "reply" | "tweak" | "persona") {
+    if !matches!(o.action.as_str(), "reply" | "tweak" | "persona" | "explain" | "answer" | "explain_code" | "define" | "custom") {
         lines.push("Keep unchanged: numbers, dates, URLs, @mentions, #hashtags, email addresses, code and inline code, product and person names. Never invent facts, quotes or statistics. Keep line breaks where the input has them unless the format needs a new structure.".into());
     }
     let auto_all = [&o.length, &o.formality, &o.format, &o.tone].iter().all(|v| v.is_empty() || v.as_str() == "auto");
@@ -439,6 +469,9 @@ pub fn user_message(o: &Opts, text: &str) -> String {
         let facts: Vec<String> =
             o.facts.iter().map(|f| format!("- {} (value={}, year={}, place={}, source={})", f.text, f.value, f.year, f.country, f.source)).collect();
         return format!("PROVIDED FACTS:\n{}\n\nTEXT:\n{}", facts.join("\n"), text.trim());
+    }
+    if o.action == "custom" && o.custom_prompt_has_text {
+        return o.custom_prompt.trim().to_string();
     }
     text.trim().to_string()
 }
@@ -474,9 +507,25 @@ pub struct Guard {
     pub warn: bool,
 }
 
-/// 动作本来就会删减内容时，“缺东西”不算问题。
+/// 动作本来就会删减或解释内容时，“缺东西”不算问题。
 fn may_drop(action: &str) -> bool {
-    matches!(action, "summarize" | "shorten" | "concise" | "continue" | "translate" | "reply" | "tweak" | "persona")
+    matches!(
+        action,
+        "summarize"
+            | "shorten"
+            | "concise"
+            | "continue"
+            | "translate"
+            | "reply"
+            | "tweak"
+            | "persona"
+            | "expand"
+            | "explain"
+            | "answer"
+            | "explain_code"
+            | "define"
+            | "custom"
+    )
 }
 
 pub fn guard(action: &str, src: &str, out: &str) -> Guard {
@@ -485,8 +534,8 @@ pub fn guard(action: &str, src: &str, out: &str) -> Guard {
     let missing: Vec<String> = if may_drop(action) { vec![] } else { protected_tokens(src).into_iter().filter(|t| !out.contains(t.as_str())).collect() };
     let off = match action {
         "summarize" | "shorten" | "concise" | "continue" | "translate" => ratio > 4.0,
-        // 回复的长短和收到的消息没有关系
-        "reply" | "tweak" | "persona" => false,
+        // 回复 / 解释 / 回答 / 扩写 / 自定义操作的长度与原文没有固定比例关系
+        "reply" | "tweak" | "persona" | "expand" | "explain" | "answer" | "explain_code" | "define" | "custom" => false,
         _ => !(0.25..=4.0).contains(&ratio),
     };
     Guard { warn: !missing.is_empty() || off, missing, ratio, added: vec![] }

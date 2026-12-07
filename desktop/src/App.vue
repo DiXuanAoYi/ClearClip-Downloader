@@ -222,6 +222,7 @@ onMounted(async () => {
     parse.parse(p.text)
   }))
   await ev.on(events.onBatchOpen((p) => app.openBatch(p.urls, p.source, p.truncated)))
+  await ev.on(events.onOpenActionsManager(() => app.goSettings('writing')))
   await ev.on(events.onAutoResult((r) => {
     if (r.ok) ElMessage.success(r.message)
     else ElMessage.error(r.message)

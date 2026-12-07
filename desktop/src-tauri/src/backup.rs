@@ -109,6 +109,7 @@ const SAFE_TOP: &[&str] = &[
     "floatBall",
     "inbox",
     "library",
+    "selbar",
 ];
 
 /// 只还原其中一部分子字段的设置组。

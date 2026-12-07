@@ -4,6 +4,7 @@ import { api, errorText } from '../api'
 import { useAppStore } from '../stores/app'
 import type { WritingSettings } from '../types'
 import { toastErr } from '../utils/toastErr'
+import ActionsManager from './ActionsManager.vue'
 
 /** 设置 → 写作：桌面端的写作快捷键、自动浮标、不出现的程序、模型路线、个人风格。 */
 const form = defineModel<WritingSettings>({ required: true })
@@ -129,6 +130,8 @@ const paused = computed(() => form.value.pausedUntil * 1000 > Date.now())
         </div>
       </template>
     </section>
+
+    <ActionsManager />
   </div>
 </template>
 

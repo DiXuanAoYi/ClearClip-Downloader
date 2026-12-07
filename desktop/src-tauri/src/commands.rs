@@ -140,6 +140,7 @@ pub async fn save_settings(app: AppHandle, state: St<'_>, settings: Settings, ba
         || old.security.panic_shortcut != s.security.panic_shortcut
         || old.writing.hotkey != s.writing.hotkey
         || old.selbar.hotkey != s.selbar.hotkey
+        || old.selbar.actions != s.selbar.actions
         || old.shot_hotkey != s.shot_hotkey
         || old.live.hotkey != s.live.hotkey
         || old.live.hotkey_pick != s.live.hotkey_pick
@@ -207,6 +208,18 @@ pub fn apply_shortcut(app: &AppHandle, shortcut: &str) {
         if let Err(e) = gs.register(sc) {
             log::warn!("register shortcut {sc} failed: {e}");
             errors.push(format!("{what} {sc} 注册失败，可能格式不对或已被其他软件占用：{e}"));
+        }
+    }
+    if let Some(ref cfg) = s {
+        for (_id, name, hk) in crate::actions::action_hotkeys(&cfg.selbar.actions) {
+            let sc = hk.trim();
+            if sc.is_empty() {
+                continue;
+            }
+            if let Err(e) = gs.register(sc) {
+                log::warn!("register action shortcut {sc} ({name}) failed: {e}");
+                errors.push(format!("操作「{name}」快捷键 {sc} 注册失败，可能格式不对或已被其他软件占用：{e}"));
+            }
         }
     }
     if let Some(st) = app.try_state::<Arc<AppState>>() {

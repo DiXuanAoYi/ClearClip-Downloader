@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod ai;
 pub mod ai_cmds;
 pub mod ai_pool;
@@ -356,6 +357,10 @@ pub fn run() {
                             livetr::hotkey(app, "mode");
                         } else if live(|l| &l.hotkey_shot) == sc {
                             livetr::hotkey(app, "shot");
+                        } else if let Some((action_id, _, _)) =
+                            st.as_ref().and_then(|s| actions::action_hotkeys(&s.selbar.actions).into_iter().find(|(_, _, hk)| parse(hk) == sc))
+                        {
+                            selbar::hotkey_action(app, &action_id);
                         } else {
                             clipboard::parse_clipboard_now(app);
                         }
@@ -951,6 +956,17 @@ pub fn run() {
             selbar::selbar_hide,
             selbar::selbar_fit,
             selbar::selbar_off_app,
+            selbar::selbar_replace,
+            selbar::selbar_undo,
+            selbar::selbar_continue,
+            selbar::selbar_excerpt_text,
+            selbar::selbar_open_actions,
+            actions::actions_list,
+            actions::actions_save,
+            actions::actions_reset,
+            actions::actions_export,
+            actions::actions_import,
+            actions::action_run,
             commands::open_login,
             commands::save_login_cookies,
             commands::check_update,

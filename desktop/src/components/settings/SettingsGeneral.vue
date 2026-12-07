@@ -77,14 +77,23 @@ async function installUpdate() {
           </section>
           <section v-if="form.selbar" class="group card">
             <h3>全局划词浮窗</h3>
-            <CcField label="启用桌面全局划词浮窗" desc="Windows 下在任意程序里拖选或双击选中文字后，在光标旁弹出「复制 / 翻译 / 释义 / 朗读 / 摘录 / 写作」浮窗；已安装清影扩展的浏览器自动去重">
+            <CcField label="启用桌面全局划词浮窗" desc="Windows 下在任意程序里拖选或双击选中文字后，在光标旁弹出「复制 / 翻译 / 解释 / 摘要 / 写作 / 更多」浮窗；已安装清影扩展的浏览器自动去重">
               <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.enabled" /></template>
             </CcField>
             <CcField v-if="form.selbar.enabled" label="兼容取词（支持微信、Electron、PDF 等）" desc="默认开启。在不支持系统无障碍取词的程序里瞬时读取选区并还原原剪贴板，自动跳过终端、资源管理器及图片/文件剪贴板">
               <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.clipboardFallback" /></template>
             </CcField>
+            <CcField label="允许结果卡片替换原文" desc="默认关闭。开启后仅在输入框、编辑器等可写位置显示“替换原文”，并保留 6 秒撤销">
+              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.replaceEnabled" /></template>
+            </CcField>
+            <CcField label="敏感内容发送前提醒" desc="默认开启。检测到密码框、银行卡号、身份证号、API 密钥或私钥时先拦截并提示确认">
+              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.sensitiveGuard" /></template>
+            </CcField>
             <CcField label="手动呼出快捷键" desc="留空不启用；在不支持自动划词的系统或程序里可手动呼出">
               <template #default="{ id }"><HotkeyInput :id="id" v-model="form.selbar.hotkey" label="全局划词快捷键" placeholder="点击后按快捷键，留空禁用" /></template>
+            </CcField>
+            <CcField label="划词与写作操作清单" desc="自定义一级条常驻按钮、新增提示词操作、排序、导入导出及绑定单个操作的全局快捷键">
+              <CcButton kind="secondary" size="s" @click="app.goSettings('writing')">管理操作…</CcButton>
             </CcField>
             <CcField v-if="form.selbar.offApps.length" label="已排除的程序" layout="col" desc="在这些程序里不自动弹出划词浮窗，点标签移除">
               <div style="display:flex;flex-wrap:wrap;gap:6px">
