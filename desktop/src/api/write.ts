@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
+  ActionDef,
+  ActionRunReq,
   SelbarPayload,
   WritePersona,
   WriteJob,
@@ -41,6 +43,18 @@ export const writeApi = {
   selbarHide: () => invoke<void>('selbar_hide'),
   selbarFit: (w: number, h: number) => invoke<void>('selbar_fit', { w, h }),
   selbarOffApp: () => invoke<string>('selbar_off_app'),
+  selbarReplace: (text: string) => invoke<string>('selbar_replace', { text }),
+  selbarUndo: () => invoke<boolean>('selbar_undo'),
+  selbarContinue: (text: string) => invoke<boolean>('selbar_continue', { text }),
+  selbarExcerptText: (text: string) => invoke<boolean>('selbar_excerpt_text', { text }),
+  selbarOpenActions: () => invoke<void>('selbar_open_actions'),
+  actionsList: () => invoke<ActionDef[]>('actions_list'),
+  actionsSave: (actions: ActionDef[]) => invoke<ActionDef[]>('actions_save', { actions }),
+  actionsReset: (keepCustom = true) => invoke<ActionDef[]>('actions_reset', { keepCustom }),
+  actionsExport: () => invoke<string>('actions_export'),
+  actionsImport: (raw: string, mode: 'merge' | 'replace' = 'merge') => invoke<ActionDef[]>('actions_import', { raw, mode }),
+  actionRun: (req: ActionRunReq) => invoke<number>('action_run', { req }),
   onSelbarShow: (cb: (p: SelbarPayload) => void): Promise<UnlistenFn> => listen<SelbarPayload>('selbar://show', (e) => cb(e.payload)),
   onSelbarHide: (cb: () => void): Promise<UnlistenFn> => listen('selbar://hide', () => cb()),
+  onActionsChanged: (cb: () => void): Promise<UnlistenFn> => listen('actions://changed', () => cb()),
 }

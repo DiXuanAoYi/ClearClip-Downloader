@@ -46,6 +46,8 @@ export const api = {
 export const events = {
   /** 摘录变了（浏览器扩展存进来一条） */
   onExcerptsChanged: (cb: () => void): Promise<UnlistenFn> => listen('excerpts://changed', () => cb()),
+  /** 划词浮窗请求主窗口跳到 设置 → 写作（操作管理） */
+  onOpenActionsManager: (cb: () => void): Promise<UnlistenFn> => listen('nav://settings-writing', () => cb()),
   onModelProgress: (cb: (p: ModelProgress) => void): Promise<UnlistenFn> => listen<ModelProgress>('ml://download', (e) => cb(e.payload)),
   onTasks: (cb: (tasks: TaskSnapshot[]) => void): Promise<UnlistenFn> => listen<TaskSnapshot[]>('tasks://updated', (e) => cb(e.payload)),
   onProgress: (cb: (task: TaskSnapshot) => void): Promise<UnlistenFn> => listen<TaskSnapshot>('tasks://progress', (e) => cb(e.payload)),

@@ -583,11 +583,25 @@ pub struct SelbarSettings {
     pub hotkey: String,
     /// 不在这些程序里出现（进程名，小写，如 `code.exe`）
     pub off_apps: Vec<String>,
+    /// 允许结果卡片在可写位置显示“替换原文”（默认关闭）
+    pub replace_enabled: bool,
+    /// 发送给 AI 前检测密码/卡号/密钥等敏感内容并提示确认（默认开启）
+    pub sensitive_guard: bool,
+    /// 划词浮窗与清影写作共用的操作清单（只保存用户覆盖项与自定义操作）
+    pub actions: Vec<crate::actions::ActionDef>,
 }
 
 impl Default for SelbarSettings {
     fn default() -> Self {
-        SelbarSettings { enabled: true, clipboard_fallback: true, hotkey: String::new(), off_apps: vec![] }
+        SelbarSettings {
+            enabled: true,
+            clipboard_fallback: true,
+            hotkey: String::new(),
+            off_apps: vec![],
+            replace_enabled: false,
+            sensitive_guard: true,
+            actions: vec![],
+        }
     }
 }
 
@@ -603,6 +617,7 @@ impl SelbarSettings {
         self.off_apps.sort();
         self.off_apps.dedup();
         self.off_apps.truncate(200);
+        self.actions = crate::actions::compact_overrides(&self.actions);
     }
 }
 

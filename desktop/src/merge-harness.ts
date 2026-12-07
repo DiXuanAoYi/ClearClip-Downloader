@@ -20,6 +20,7 @@ import VideoTools from './components/toolbox/VideoTools.vue'
 import ParseView from './views/ParseView.vue'
 import FileTransView from './views/FileTransView.vue'
 import WriteApp from './WriteApp.vue'
+import SelbarApp from './SelbarApp.vue'
 import TransferPanel from './components/TransferPanel.vue'
 import SettingsView from './views/SettingsView.vue'
 import ToolboxView from './views/ToolboxView.vue'
@@ -38,7 +39,7 @@ import { setLanguage } from './i18n'
 setLanguage('zh')
 const pinia = createPinia()
 const which = location.hash.slice(1)
-const C: Record<string, Component> = { write: WriteApp, parse: ParseView, float: FloatApp, excerpts: ExcerptsPanel, screen: ScreenView, ai: AiTools, glossary: GlossaryPanel, filetr: FileTransView, transfer: TransferPanel, settings: SettingsView, tools: ToolboxView, app: App, queue: QueueView, subs: SubsView, live: LiveView, library: LibraryView, vocab: VocabView }
+const C: Record<string, Component> = { write: WriteApp, selbar: SelbarApp, parse: ParseView, float: FloatApp, excerpts: ExcerptsPanel, screen: ScreenView, ai: AiTools, glossary: GlossaryPanel, filetr: FileTransView, transfer: TransferPanel, settings: SettingsView, tools: ToolboxView, app: App, queue: QueueView, subs: SubsView, live: LiveView, library: LibraryView, vocab: VocabView }
 const store = useAppStore(pinia)
 store.settings = (await api.getSettings()) as never
 ;(window as unknown as { __app: typeof store }).__app = store
@@ -54,7 +55,7 @@ if (which === 'parse') {
   ps.result = (W.__result ?? null) as never
   W.__parse = ps
 }
-const style = which === 'app' ? 'width:100vw;height:100vh;overflow:hidden' : which === 'float' ? 'width:780px;height:64px;position:relative' : which === 'write' ? 'width:464px' : 'padding:16px;max-width:1100px;height:900px;display:flex;flex-direction:column'
+const style = which === 'app' ? 'width:100vw;height:100vh;overflow:hidden' : which === 'float' ? 'width:780px;height:64px;position:relative' : which === 'write' ? 'width:464px' : which === 'selbar' ? 'padding:8px' : 'padding:16px;max-width:1100px;height:900px;display:flex;flex-direction:column'
 createApp({ render: () => h('div', { style }, [which === 'glossary' ? h(GlossaryPanel, { modelValue: store.settings!.ai, 'onUpdate:modelValue': () => {} }) : which === 'video' ? h(VideoTools, { preset: ['/m/clip.mp4'] }) : which === 'security' ? h(SecurityPanel, { modelValue: store.settings!.security, 'onUpdate:modelValue': () => {} }) : h(C[which] ?? ExcerptsPanel)]) })
   .use(pinia)
   .use(ElementPlus, { locale: zhCn })

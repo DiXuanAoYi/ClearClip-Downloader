@@ -190,7 +190,7 @@ const INIT = (pending, extra = {}) => `
     await page.locator('.tab', { hasText: '检查' }).click()
     ok('检查：按钮是“语法检查”', (await page.locator('.go').innerText()).startsWith('语法检查'))
     await page.locator('.tab', { hasText: '翻译' }).click()
-    ok('翻译 · 更多：翻译 / 总结 / 续写 + 目标语言', (await page.locator('.seg .seg-item').allInnerTexts()).join('|') === '翻译|总结|续写' && (await page.locator('.tg').count()) === 1)
+    ok('翻译 · 更多：翻译 / 摘要 / 续写 + 目标语言', (await page.locator('.seg .seg-item').allInnerTexts()).join('|') === '翻译|摘要|续写' && (await page.locator('.tg').count()) === 1)
     const sel = await page.locator('.selrow').innerText()
     ok('划词工具和摘录、收藏在这里', ['释义', '朗读', 'AI 搜索', '存入摘录', '摘录列表', '我的收藏'].every((x) => sel.includes(x)), sel)
     await page.locator('.selrow .chip', { hasText: '我的收藏' }).click()

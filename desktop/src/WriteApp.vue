@@ -10,7 +10,8 @@ import CcButton from './components/ui/CcButton.vue'
 import { notifyError } from './utils/notify'
 import { isLockedMessage } from './utils/errorLog'
 import { useLanguage } from './i18n/useLanguage'
-import type { Excerpt, WritePending, WritePersona, WritingSettings } from './types'
+import type { ActionDef, Excerpt, WritePending, WritePersona, WritingSettings } from './types'
+import { BUILTIN_ACTIONS, CORE_WRITE_IDS, autoTargetLang, filterAndSortActions, mergeActions } from './actions'
 import { isWord, speechLang } from './utils/selection'
 import { floatToInt16, int16ToBase64, level as pcmLevel, resampleTo16k } from './utils/pcm'
 import { joinFinals } from './utils/dictation'
@@ -96,10 +97,50 @@ const excerpts = ref<Excerpt[]>([])
 const showEx = ref(false)
 const speaking = ref(false)
 const recording = ref(false)
+const sharedActions = ref<ActionDef[]>(mergeActions())
+const visibleWriteActions = computed(() =>
+  filterAndSortActions(sharedActions.value, { app: src.value?.app ?? '', text: text.value, surface: 'write' }),
+)
+const extraWriteActions = computed(() => visibleWriteActions.value.filter((a) => !CORE_WRITE_IDS.has(a.id)))
+const autoTargetHint = computed(() => `自动（${autoTargetLang(text.value || 'hello')}）`)
+
+function actionDefById(id: string): ActionDef | undefined {
+  return sharedActions.value.find((a) => a.id === id)
+}
+
+function isCustomOrModifiedPrompt(id: string): boolean {
+  if (!CORE_WRITE_IDS.has(id)) return true
+  const cur = actionDefById(id)
+  const base = BUILTIN_ACTIONS.find((b) => b.id === id)
+  if (!cur || !base) return false
+  return cur.prompt.trim() !== '' && cur.prompt.trim() !== base.prompt.trim()
+}
+
+async function refreshSharedActions() {
+  try {
+    const list = await api.actionsList()
+    if (Array.isArray(list) && list.length) {
+      sharedActions.value = list
+      return
+    }
+  } catch {
+    /* 保持内置默认 */
+  }
+}
+
 const isReply = computed(() => tab.value === 'reply')
 const app = computed(() => appInfo(src.value?.app))
 const who = computed(() => read.value?.who ?? '')
-const tabActions = computed(() => TAB_ACTIONS[tab.value].map(actionById))
+const tabActions = computed(() =>
+  TAB_ACTIONS[tab.value]
+    .map((id) => {
+      const def = actionDefById(id)
+      const fallback = actionById(id)
+      if (def && def.hidden) return null
+      return def ? { id: def.id, name: def.name, grammar: fallback.grammar } : fallback
+    })
+    .filter((x): x is WriteAction => Boolean(x)),
+)
 const field = computed(() => detailField(form.value.intent))
 const missing = computed(() => (isReply.value ? replyMissing(form.value, text.value) : ''))
 const risky = computed(() => humorRisk(form.value))
@@ -163,9 +204,16 @@ async function load() {
   error.value = ''
   done.value = ''
   // 从聊天、邮件程序取到的文字直接进“帮我回”；别的程序停在上次用的标签
-  tab.value = app.value.chat ? 'reply' : tabOf(cfg.value?.lastAction || 'rewrite')
-  if (tab.value === 'reply') action.value = actionById('reply')
-  else if (!TAB_ACTIONS[tab.value].includes(action.value.id)) action.value = actionById(TAB_ACTIONS[tab.value][0])
+  const lastId = cfg.value?.lastAction || 'rewrite'
+  tab.value = app.value.chat ? 'reply' : CORE_WRITE_IDS.has(lastId) ? tabOf(lastId) : 'more'
+  if (tab.value === 'reply') {
+    action.value = actionById('reply')
+  } else if (tab.value === 'more' && !CORE_WRITE_IDS.has(lastId)) {
+    const def = actionDefById(lastId)
+    action.value = def ? { id: def.id, name: def.name } : tabActions.value[0] ?? actionById('translate')
+  } else if (!TAB_ACTIONS[tab.value].includes(action.value.id)) {
+    action.value = tabActions.value[0] ?? actionById(TAB_ACTIONS[tab.value][0])
+  }
   const keep = form.value
   form.value = { ...newReplyForm(), tone: keep.tone || 'eq', length: keep.length || 'medium' }
   form.value.relation = cfg.value?.relations?.[relationKey(src.value?.app, '')] ?? ''
@@ -334,10 +382,25 @@ async function run() {
   issues.value = []
   progress.value = '正在处理…'
   try {
-    const req = isReply.value
-      ? buildReplyRequest(form.value, text.value, src.value?.app)
-      : buildWriteRequest({ action: action.value, text: text.value, preset: tab.value === 'rewrite' ? presetById(presetId.value) : undefined, extra: extra.value, target: target.value, app: src.value?.app, tone: tab.value === 'rewrite' ? rwTone.value : '', persona: personaId.value })
-    jobId = await api.writeRun(req)
+    if (!isReply.value && isCustomOrModifiedPrompt(action.value.id)) {
+      const preset = tab.value === 'rewrite' ? presetById(presetId.value) : undefined
+      jobId = await api.actionRun({
+        actionId: action.value.id,
+        text: text.value,
+        app: src.value?.app ?? '',
+        extra: [preset?.hint, extra.value.trim()].filter(Boolean).join('\n'),
+        target: action.value.id === 'translate' ? target.value : '',
+        tone: tab.value === 'rewrite' ? rwTone.value : '',
+        format: preset ? 'custom' : 'auto',
+        customFormat: preset?.format ?? '',
+        persona: action.value.id === 'persona' ? personaId.value : '',
+      })
+    } else {
+      const req = isReply.value
+        ? buildReplyRequest(form.value, text.value, src.value?.app)
+        : buildWriteRequest({ action: action.value, text: text.value, preset: tab.value === 'rewrite' ? presetById(presetId.value) : undefined, extra: extra.value, target: target.value, app: src.value?.app, tone: tab.value === 'rewrite' ? rwTone.value : '', persona: personaId.value })
+      jobId = await api.writeRun(req)
+    }
     for (;;) {
       await new Promise((r) => setTimeout(r, 450))
       const j = await api.writeJob(jobId)
@@ -351,6 +414,14 @@ async function run() {
         else if (r.corrected != null) {
           issues.value = r.issues ?? []
           outs.value = [{ text: r.corrected }]
+        } else if (typeof r.text === 'string' && r.text) {
+          outs.value = [{ text: r.text }]
+        } else {
+          const rr = r as Record<string, string | undefined>
+          if (rr.meaning || rr.lemma) {
+            const txt = [`${rr.lemma || text.value.trim()} ${rr.phonetic || ''}`.trim(), [rr.pos, rr.meaning].filter(Boolean).join(' '), rr.context_meaning && `在这句话里：${rr.context_meaning}`, rr.note].filter(Boolean).join('\n')
+            if (txt) outs.value = [{ text: txt }]
+          }
         }
         if (!outs.value.length) error.value = '没有得到结果'
         picked.value = 0
@@ -602,6 +673,14 @@ function pickAction(a: WriteAction) {
   void api.writePrefs(a.id, extras.value, autoClose.value).catch(toastErr('保存偏好'))
 }
 
+function pickSharedAction(a: ActionDef) {
+  pickAction({ id: a.id, name: a.name, grammar: a.id === 'grammar' })
+}
+
+function openActionsManage() {
+  void api.selbarOpenActions().catch(() => openSettings())
+}
+
 /** 拖边缘缩放（无边框窗口没有系统边框可拖）。 */
 function resize(dir: string) {
   void (getCurrentWindow() as unknown as { startResizeDragging: (d: string) => Promise<void> }).startResizeDragging(dir)
@@ -632,14 +711,17 @@ onMounted(async () => {
   applyTheme()
   media.addEventListener('change', applyTheme)
   cfg.value = await api.writeSettings().catch(() => null) // 忽略：可选数据，取不到就按空处理
+  await refreshSharedActions()
   if (cfg.value) {
     pin.value = cfg.value.pin
     autoClose.value = cfg.value.autoClose
     extras.value = cfg.value.extras ?? []
-    action.value = ACTIONS.find((a) => a.id === cfg.value?.lastAction) ?? ACTIONS[0]
+    const def = actionDefById(cfg.value.lastAction)
+    action.value = def ? { id: def.id, name: def.name, grammar: def.id === 'grammar' } : ACTIONS.find((a) => a.id === cfg.value?.lastAction) ?? ACTIONS[0]
   }
   watch([text, () => form.value.context], scheduleRead)
   unlisten = await ev.on(listen('write://new', () => void load()))
+  await ev.on(api.onActionsChanged(() => void refreshSharedActions()))
   await load()
 })
 onBeforeUnmount(() => {
@@ -808,8 +890,20 @@ onBeforeUnmount(() => {
             <span class="lbl">怎么改</span>
             <CcSegmented :model-value="action.id" :options="actionOpts" size="s" aria-label="怎么改" @update:model-value="pickActionId" />
           </div>
+          <section v-if="extraWriteActions.length" class="extra-acts">
+            <span class="sl">更多与自定义操作</span>
+            <button
+              v-for="a in extraWriteActions"
+              :key="a.id"
+              class="chip"
+              :class="{ on: action.id === a.id }"
+              :title="a.prompt"
+              @click="pickSharedAction(a)"
+            >{{ a.icon ? `${a.icon} ` : '' }}{{ a.name }}</button>
+            <button class="chip" title="新增、编辑或排序操作" @click="openActionsManage">管理操作…</button>
+          </section>
           <section class="opts">
-            <input v-if="action.id === 'translate'" v-model="target" class="tg" placeholder="目标语言" aria-label="目标语言" />
+            <input v-if="action.id === 'translate'" v-model="target" class="tg" :placeholder="autoTargetHint" aria-label="目标语言" />
             <input v-model="extra" class="ex" placeholder="额外要求（可选）" maxlength="200" />
           </section>
           <section class="selrow">
@@ -1014,8 +1108,8 @@ kbd { font: 11px/1 ui-monospace, Consolas, monospace; }
 .rz-bl { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; }
 .rz-tr { right: 0; top: 0; width: 16px; height: 16px; cursor: nesw-resize; }
 .rz-tl { left: 0; top: 0; width: 16px; height: 16px; cursor: nwse-resize; }
-.selrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 2px 0 }
-.selrow .sl { color: var(--mut); font-size: 12px; margin-right: 2px }
+.selrow, .extra-acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 2px 0 }
+.selrow .sl, .extra-acts .sl { color: var(--mut); font-size: 12px; margin-right: 2px }
 .exlist { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow: auto }
 .exhd { display: flex; align-items: center; gap: 8px }
 .exit { border-top: 1px solid var(--line); padding-top: 5px }

@@ -268,28 +268,34 @@ fn save_geometry(app: &AppHandle, w: &tauri::WebviewWindow) {
     let _ = st.update_settings(|s| s.writing.win = win);
 }
 
-/// 把结果交出去：`replace` 为真时写回原来的程序，否则只放进剪贴板。
-pub fn apply(app: &AppHandle, text: &str, replace: bool) -> Result<String, String> {
-    let target = lock(&TARGET).take().unwrap_or_default();
+/// 把结果写回到指定窗口（划词浮窗与写作窗共用）：`replace` 为真时贴回目标窗口并记录可撤销句柄，否则只放进剪贴板。
+pub(crate) fn apply_to_hwnd(app: &AppHandle, hwnd: isize, old_text: Option<String>, text: &str, replace: bool) -> Result<String, String> {
     let cb = app.clipboard();
     cb.write_text(text.to_string()).map_err(|e| format!("写剪贴板失败：{e}"))?;
-    if !replace || target.hwnd == 0 || !sys::SUPPORTED {
-        close(app);
+    if !replace || hwnd == 0 || !sys::SUPPORTED {
         return Ok("已复制到剪贴板".into());
     }
-    // 写回后窗口留着，给用户几秒“撤销”；界面自己决定什么时候关
-    *lock(&APPLIED) = target.hwnd;
+    *lock(&APPLIED) = hwnd;
     let app = app.clone();
-    let old = target.old_text.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let pasted = sys::paste_into(target.hwnd);
+        let pasted = sys::paste_into(hwnd);
         // 等目标程序读走剪贴板，再放回原来的内容
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if let (true, Some(o)) = (pasted, old) {
+        if let (true, Some(o)) = (pasted, old_text) {
             let _ = app.clipboard().write_text(o);
         }
     });
     Ok("已替换".into())
+}
+
+/// 把结果交出去：`replace` 为真时写回原来的程序，否则只放进剪贴板。
+pub fn apply(app: &AppHandle, text: &str, replace: bool) -> Result<String, String> {
+    let target = lock(&TARGET).take().unwrap_or_default();
+    let res = apply_to_hwnd(app, target.hwnd, target.old_text, text, replace)?;
+    if res != "已替换" {
+        close(app);
+    }
+    Ok(res)
 }
 
 // ---------- 命令 ----------

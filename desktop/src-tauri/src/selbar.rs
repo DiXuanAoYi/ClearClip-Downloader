@@ -227,6 +227,12 @@ pub struct SelbarPayload {
     pub app: String,
     pub has_text: bool,
     pub seq: u64,
+    /// 目标位置是否可写（输入框 / 编辑器），供“替换原文”判断是否展示
+    pub can_replace: bool,
+    /// 控件名或选区内容命中的敏感提示（空表示无敏感告警）
+    pub sensitive_hint: String,
+    /// 由某个操作的全局快捷键触发时，自动执行该操作 id
+    pub auto_action: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -307,10 +313,20 @@ fn hide_reason(app: &AppHandle, reason: &str) {
 
 /// 快捷键手动呼出（非 Windows 兜底，Windows 也可用于手动触发）。
 pub fn hotkey(app: &AppHandle) {
+    hotkey_with_action(app, "");
+}
+
+/// 某个操作绑定的全局快捷键触发：直接取选区并弹出划词浮窗自动执行该操作。
+pub fn hotkey_action(app: &AppHandle, action_id: &str) {
+    hotkey_with_action(app, action_id);
+}
+
+fn hotkey_with_action(app: &AppHandle, action_id: &str) {
     if app.try_state::<Arc<AppState>>().is_some_and(|st| crate::security::status(&st).locked) {
         return;
     }
     let app = app.clone();
+    let action_id = action_id.trim().to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let (hwnd, exe) = crate::writeassist::foreground();
         let _guard = crate::clipboard::suppress_watcher();
@@ -334,7 +350,17 @@ pub fn hotkey(app: &AppHandle) {
         if raw.is_empty() {
             return;
         }
-        let payload = SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+        let sensitive_hint = crate::actions::check_sensitive_text(&raw, "").unwrap_or("").to_string();
+        let payload = SelbarPayload {
+            text: collapse_text(&raw),
+            raw_text: raw,
+            app: exe,
+            has_text: true,
+            seq: SEQ.fetch_add(1, Ordering::Relaxed),
+            can_replace: false,
+            sensitive_hint,
+            auto_action: action_id,
+        };
         {
             let mut s = lock(&STATE);
             s.payload = Some(payload.clone());
@@ -521,8 +547,8 @@ pub fn selbar_hide(app: AppHandle) {
 #[tauri::command]
 pub fn selbar_fit(app: AppHandle, w: f64, h: f64) {
     let Some(win) = app.get_webview_window(LABEL) else { return };
-    let cw = w.clamp(120.0, 520.0);
-    let ch = h.clamp(40.0, 480.0);
+    let cw = w.clamp(120.0, 560.0);
+    let ch = h.clamp(40.0, 560.0);
     CARD_OPEN.store(ch > 85.0, Ordering::SeqCst);
     let _ = win.set_size(tauri::LogicalSize::new(cw, ch));
     if !VISIBLE.load(Ordering::SeqCst) {
@@ -563,6 +589,74 @@ pub fn selbar_off_app(app: AppHandle) -> AppResult<String> {
     Ok(exe)
 }
 
+/// 结果卡片“替换原文”：仅当设置开启且目标可写时允许写回原窗口，并支持撤销。
+#[tauri::command]
+pub fn selbar_replace(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: String) -> AppResult<String> {
+    if text.trim().is_empty() {
+        return Err(AppError::invalid("没有可替换的文字。"));
+    }
+    if !state.settings_raw().selbar.replace_enabled {
+        return Err(AppError::invalid("尚未在设置中开启“允许划词替换原文”。"));
+    }
+    let (hwnd, exe, can_replace) = {
+        let s = lock(&STATE);
+        let p = s.payload.clone().unwrap_or_default();
+        (s.hwnd, p.app, p.can_replace)
+    };
+    if !can_replace || hwnd == 0 {
+        return Err(AppError::invalid("当前位置不支持直接替换原文，请改为复制。"));
+    }
+    let old_text = app.clipboard().read_text().ok().filter(|t| !t.is_empty());
+    ignore_clipboard(&app, &text);
+    let res = crate::writeassist::apply_to_hwnd(&app, hwnd, old_text, &text, true).map_err(AppError::msg)?;
+    crate::writeassist::remember_applied(&state, &exe, &text);
+    Ok(res)
+}
+
+/// 结果卡片写回后的撤销（复用写作窗撤销逻辑）。
+#[tauri::command]
+pub fn selbar_undo() -> bool {
+    crate::writeassist::write_undo()
+}
+
+/// 结果卡片“在写作窗继续”：把当前文本交给清影写作窗继续多轮修改。
+#[tauri::command]
+pub fn selbar_continue(app: AppHandle, text: String) -> AppResult<bool> {
+    let (raw, hwnd, exe) = {
+        let s = lock(&STATE);
+        let p = s.payload.clone().unwrap_or_default();
+        let chosen = if text.trim().is_empty() { p.raw_text } else { text };
+        (chosen, s.hwnd, p.app)
+    };
+    hide_reason(&app, "转入写作窗继续");
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    crate::writeassist::open_with_text(&app, raw, hwnd, exe);
+    Ok(true)
+}
+
+/// 结果卡片“存摘录”：将 AI 生成结果保存为摘录。
+#[tauri::command]
+pub fn selbar_excerpt_text(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: String) -> AppResult<bool> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let exe = lock(&STATE).payload.as_ref().map(|p| p.app.clone()).unwrap_or_default();
+    let _ = crate::excerpts::add(&state.data_dir, trimmed, &exe)?;
+    let _ = app.emit(crate::excerpts::EVT_CHANGED, ());
+    Ok(true)
+}
+
+/// 打开主窗口并跳转到 设置 → 写作（操作管理）。
+#[tauri::command]
+pub fn selbar_open_actions(app: AppHandle) {
+    hide_reason(&app, "打开操作管理");
+    crate::tray::show_main(&app);
+    let _ = app.emit("nav://settings-writing", ());
+}
+
 #[cfg(windows)]
 pub use win::start;
 
@@ -578,11 +672,11 @@ mod win {
     use windows::Win32::Foundation::POINT as WinPoint;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-        UIA_HeaderItemControlTypeId, UIA_ImageControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
-        UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
-        UIA_TabItemControlTypeId, UIA_TextPattern2Id, UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId,
-        UIA_ToolTipControlTypeId, UIA_CONTROLTYPE_ID,
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_ButtonControlTypeId,
+        UIA_CheckBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HeaderItemControlTypeId, UIA_ImageControlTypeId,
+        UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SeparatorControlTypeId,
+        UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId, UIA_TabItemControlTypeId, UIA_TextPattern2Id, UIA_TextPatternId,
+        UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
     };
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN};
@@ -968,6 +1062,35 @@ mod win {
         }
     }
 
+    /// 探测当前选区所在控件是否可写，以及是否为密码框/敏感输入框（供“替换原文”与隐私保护使用）。
+    fn uia_target_meta(auto: Option<&IUIAutomation>, x: i32, y: i32) -> (bool, String) {
+        let Some(auto) = auto else { return (false, String::new()) };
+        let el = unsafe { auto.GetFocusedElement() }.ok().or_else(|| unsafe { auto.ElementFromPoint(WinPoint { x, y }) }.ok());
+        let Some(el) = el else { return (false, String::new()) };
+        let password = unsafe { el.CurrentIsPassword() }.map(|b| b.as_bool()).unwrap_or(false);
+        let name = unsafe { el.CurrentName() }.map(|s| s.to_string()).unwrap_or_default();
+        let aid = unsafe { el.CurrentAutomationId() }.map(|s| s.to_string()).unwrap_or_default();
+        let label = format!("{name} {aid}");
+        let sensitive = if password {
+            "当前位于密码输入框".to_string()
+        } else if crate::writebadge::sensitive_name(&label) {
+            "当前输入框可能是密码、验证码或敏感表单".to_string()
+        } else {
+            String::new()
+        };
+        let ct = unsafe { el.CurrentControlType() }.ok();
+        let mut has_value = false;
+        let mut read_only = false;
+        if let Ok(p) = unsafe { el.GetCurrentPattern(UIA_ValuePatternId) } {
+            if let Ok(v) = p.cast::<IUIAutomationValuePattern>() {
+                has_value = true;
+                read_only = unsafe { v.CurrentIsReadOnly() }.map(|b| b.as_bool()).unwrap_or(false);
+            }
+        }
+        let editable = !password && !read_only && (ct == Some(UIA_EditControlTypeId) || (ct == Some(UIA_DocumentControlTypeId) && has_value) || has_value);
+        (editable, sensitive)
+    }
+
     fn own_exe() -> String {
         std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default()
     }
@@ -1167,10 +1290,21 @@ mod win {
                         log::info!("全局划词：未弹出（{exe}，原因：同一选区刚被关闭）");
                         continue;
                     }
-                    log::info!("全局划词：在 {exe} 弹出（{source}，{} 字）", raw.chars().count());
+                    let (can_replace, ctl_sensitive) = uia_target_meta(auto.as_ref(), x, y);
+                    let sensitive_hint =
+                        if !ctl_sensitive.is_empty() { ctl_sensitive } else { crate::actions::check_sensitive_text(&raw, "").unwrap_or("").to_string() };
+                    log::info!("全局划词：在 {exe} 弹出（{source}，{} 字，可写={can_replace}）", raw.chars().count());
 
-                    let payload =
-                        SelbarPayload { text: collapse_text(&raw), has_text: true, raw_text: raw, app: exe, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+                    let payload = SelbarPayload {
+                        text: collapse_text(&raw),
+                        has_text: true,
+                        raw_text: raw,
+                        app: exe,
+                        seq: SEQ.fetch_add(1, Ordering::Relaxed),
+                        can_replace,
+                        sensitive_hint,
+                        auto_action: String::new(),
+                    };
                     {
                         let mut s = lock(&STATE);
                         s.payload = Some(payload.clone());
