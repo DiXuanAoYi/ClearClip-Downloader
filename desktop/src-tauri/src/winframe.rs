@@ -99,6 +99,30 @@ pub fn show_no_activate(w: &tauri::WebviewWindow) {
     });
 }
 
+/// 不抢焦点地把小窗移动到 `(x, y)`（物理像素）并置顶显示。
+/// 在界面线程真正执行前会调用 `still_valid()`，若在排队期间已被用户关闭则放弃显示，避免竞态重现。
+#[cfg(windows)]
+pub fn show_no_activate_at(w: &tauri::WebviewWindow, x: i32, y: i32, still_valid: impl FnOnce() -> bool + Send + 'static) {
+    let Ok(hwnd) = w.hwnd() else { return };
+    let raw = hwnd.0 as isize;
+    let _ = w.run_on_main_thread(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+        };
+        if !still_valid() {
+            return;
+        }
+        let h = raw as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: 句柄是本进程创建的窗口，在它所属的界面线程上操作。
+        unsafe {
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            SetWindowLongW(h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as i32);
+            SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    });
+}
+
 /// 隐藏通过 `show_no_activate` 显示的无焦点小窗：直接走 Win32 `SW_HIDE`，
 /// 避免 Tauri/tao 缓存的可见性状态与 `ShowWindow(SW_SHOWNOACTIVATE)` 不同步导致 `w.hide()` 失效。
 #[cfg(windows)]
@@ -138,6 +162,16 @@ pub fn visible_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
 #[cfg(not(windows))]
 #[allow(dead_code)]
 pub fn show_no_activate(w: &tauri::WebviewWindow) {
+    let _ = w.show();
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn show_no_activate_at(w: &tauri::WebviewWindow, x: i32, y: i32, still_valid: impl FnOnce() -> bool + Send + 'static) {
+    if !still_valid() {
+        return;
+    }
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     let _ = w.show();
 }
 

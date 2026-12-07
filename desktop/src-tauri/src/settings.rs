@@ -577,8 +577,8 @@ pub struct WritingSettings {
 pub struct SelbarSettings {
     /// 总开关：Windows 下鼠标拖选或双击选中文字后自动弹出划词浮窗
     pub enabled: bool,
-    /// 增强取词：控件不支持 UIA 时，自动借用剪贴板尝试取词（自动排除终端程序）
-    pub auto_copy_fallback: bool,
+    /// 兼容取词：遇到微信、Electron、PDF 等不暴露系统无障碍选区的程序时，自动瞬时探测选区并还原原剪贴板（自动跳过终端与文件管理器）
+    pub clipboard_fallback: bool,
     /// 全局快捷键兜底（非 Windows 或手动呼出）；留空不启用
     pub hotkey: String,
     /// 不在这些程序里出现（进程名，小写，如 `code.exe`）
@@ -587,7 +587,7 @@ pub struct SelbarSettings {
 
 impl Default for SelbarSettings {
     fn default() -> Self {
-        SelbarSettings { enabled: true, auto_copy_fallback: false, hotkey: String::new(), off_apps: vec![] }
+        SelbarSettings { enabled: true, clipboard_fallback: true, hotkey: String::new(), off_apps: vec![] }
     }
 }
 

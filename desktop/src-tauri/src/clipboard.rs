@@ -1,8 +1,8 @@
 //! 剪贴板监听：复制到受支持的链接时通知前端，主窗口不在前台时弹出迷你窗。
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -63,13 +63,46 @@ fn remember_result(r: &AutoResult) {
     MINI_MEMORY.lock().unwrap_or_else(|e| e.into_inner()).result = Some(r.clone());
 }
 
+static SUPPRESS_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// 临时静默剪贴板监听（例如全局划词浮窗借用剪贴板瞬时探测并还原选区期间），
+/// 避免把正在划词的链接误识别成用户主动复制而弹出下载迷你窗。
+pub struct SuppressGuard;
+
+impl Drop for SuppressGuard {
+    fn drop(&mut self) {
+        SUPPRESS_UNTIL_MS.store(now_ms().saturating_add(350), Ordering::SeqCst);
+        SUPPRESS_DEPTH.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn suppress_watcher() -> SuppressGuard {
+    SUPPRESS_DEPTH.fetch_add(1, Ordering::SeqCst);
+    SuppressGuard
+}
+
+fn is_suppressed() -> bool {
+    SUPPRESS_DEPTH.load(Ordering::SeqCst) > 0 || now_ms() < SUPPRESS_UNTIL_MS.load(Ordering::SeqCst)
+}
+
 pub fn start_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         // 启动时剪贴板里已有的内容不触发
         let mut last = app.clipboard().read_text().unwrap_or_default();
         loop {
             std::thread::sleep(Duration::from_millis(800));
+            if is_suppressed() {
+                continue;
+            }
             let Ok(text) = app.clipboard().read_text() else { continue };
+            if is_suppressed() {
+                continue;
+            }
             if text == last {
                 continue;
             }

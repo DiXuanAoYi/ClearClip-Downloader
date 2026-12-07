@@ -80,8 +80,8 @@ async function installUpdate() {
             <CcField label="启用桌面全局划词浮窗" desc="Windows 下在任意程序里拖选或双击选中文字后，在光标旁弹出「复制 / 翻译 / 释义 / 朗读 / 摘录 / 写作」浮窗；已安装清影扩展的浏览器自动去重">
               <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.enabled" /></template>
             </CcField>
-            <CcField v-if="form.selbar.enabled" label="增强取词（自动借用剪贴板）" desc="默认关闭（零副作用：非无障碍控件只在点击按钮时触发一次复制）。开启后对非终端程序自动预取选中文字，取完还原剪贴板">
-              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.autoCopyFallback" /></template>
+            <CcField v-if="form.selbar.enabled" label="兼容取词（支持微信、Electron、PDF 等）" desc="默认开启。在不支持系统无障碍取词的程序里瞬时读取选区并还原原剪贴板，自动跳过终端、资源管理器及图片/文件剪贴板">
+              <template #default="{ id }"><el-switch :id="id" v-model="form.selbar.clipboardFallback" /></template>
             </CcField>
             <CcField label="手动呼出快捷键" desc="留空不启用；在不支持自动划词的系统或程序里可手动呼出">
               <template #default="{ id }"><HotkeyInput :id="id" v-model="form.selbar.hotkey" label="全局划词快捷键" placeholder="点击后按快捷键，留空禁用" /></template>

@@ -261,9 +261,12 @@ pub fn handle(app: &AppHandle, req: &Request, peer: &SocketAddr) -> Option<Reply
         },
         // 视频摘要（浏览器扩展用）：提交 → 轮询
         ("GET", "/api/v1/ai/status") => {
-            // 浏览器扩展顺带报到：桌面端据此在对应浏览器的窗口里不再弹写作浮标
+            // 浏览器扩展顺带报到：桌面端据此在对应浏览器的窗口里按能力去重（写作浮标 / 划词工具条分开判断）
             if let Some(f) = req.query.get("ext") {
-                crate::writebadge::mark_ext(f, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
+                let writing = req.query.get("writing").map(|v| v != "0").unwrap_or(true);
+                let selbar = req.query.get("selbar").map(|v| v != "0").unwrap_or(true);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                crate::writebadge::mark_ext_caps(f, writing, selbar, now);
             }
             ok(crate::vsum::status(&state))
         }

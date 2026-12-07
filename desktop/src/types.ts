@@ -1066,7 +1066,7 @@ export interface Settings {
 /** 全局划词浮窗（桌面端）设置 */
 export interface SelbarSettings {
   enabled: boolean
-  autoCopyFallback: boolean
+  clipboardFallback: boolean
   hotkey: string
   offApps: string[]
 }

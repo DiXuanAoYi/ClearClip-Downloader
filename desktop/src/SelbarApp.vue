@@ -19,9 +19,11 @@ const busy = ref(false)
 const speaking = ref(false)
 const wrapEl = ref<HTMLElement | null>(null)
 let jobId = 0
-let unlisten: UnlistenFn | undefined
+let unlistenShow: UnlistenFn | undefined
+let unlistenHide: UnlistenFn | undefined
 let msgTimer: number | undefined
 let hideTimer: number | undefined
+let closing = false
 
 function say(t: string) {
   msg.value = t
@@ -179,8 +181,24 @@ async function offThisApp() {
   }
 }
 
+function closeBar() {
+  if (closing) return
+  closing = true
+  window.clearTimeout(hideTimer)
+  if (jobId) void api.writeCancel(jobId).catch(() => {})
+  jobId = 0
+  if (speaking.value || window.speechSynthesis.speaking) {
+    window.speechSynthesis.cancel()
+    speaking.value = false
+  }
+  void api.selbarHide().catch(() => {})
+  window.setTimeout(() => {
+    closing = false
+  }, 150)
+}
+
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') void api.selbarHide()
+  if (e.key === 'Escape') closeBar()
 }
 
 onMounted(async () => {
@@ -189,11 +207,28 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey)
   await app.load().catch(() => {})
   payload.value = await api.selbarState().catch(() => null)
-  unlisten = await api.onSelbarShow((p) => {
+  unlistenShow = await api.onSelbarShow((p) => {
+    closing = false
     window.clearTimeout(hideTimer)
     copied.value = false
+    msg.value = ''
     payload.value = p
     resetCard()
+  })
+  unlistenHide = await api.onSelbarHide(() => {
+    window.clearTimeout(hideTimer)
+    copied.value = false
+    msg.value = ''
+    if (speaking.value || window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel()
+      speaking.value = false
+    }
+    if (jobId) void api.writeCancel(jobId).catch(() => {})
+    jobId = 0
+    cardTitle.value = ''
+    cardBody.value = ''
+    cardErr.value = false
+    busy.value = false
   })
   fit()
 })
@@ -202,7 +237,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.clearTimeout(msgTimer)
   window.clearTimeout(hideTimer)
-  unlisten?.()
+  unlistenShow?.()
+  unlistenHide?.()
   if (jobId) void api.writeCancel(jobId).catch(() => {})
 })
 </script>
@@ -211,16 +247,16 @@ onBeforeUnmount(() => {
   <div class="stage">
     <div ref="wrapEl" class="wrap">
       <div class="bar">
-        <button type="button" class="copy" :class="{ ok: copied }" title="复制选中的文字（保留原有换行）" @click="doCopy">{{ copied ? '✓ 已复制' : '复制' }}</button>
+        <button type="button" class="copy" :class="{ ok: copied }" title="复制选中的文字（保留原有换行）" @mousedown.prevent @click="doCopy">{{ copied ? '✓ 已复制' : '复制' }}</button>
         <span class="sep" />
-        <button type="button" title="翻译选中文字" @click="doAi('translate')">翻译</button>
-        <button type="button" title="解释选中内容" @click="doAi('explain')">释义</button>
-        <button type="button" title="朗读选中文字（再点停止）" @click="doSpeak">{{ speaking ? '停止' : '朗读' }}</button>
-        <button type="button" title="存入清影摘录" @click="doExcerpt">摘录</button>
-        <button type="button" title="在写作浮窗中改写或回复" @click="doWrite">写作</button>
+        <button type="button" title="翻译选中文字" @mousedown.prevent @click="doAi('translate')">翻译</button>
+        <button type="button" title="解释选中内容" @mousedown.prevent @click="doAi('explain')">释义</button>
+        <button type="button" title="朗读选中文字（再点停止）" @mousedown.prevent @click="doSpeak">{{ speaking ? '停止' : '朗读' }}</button>
+        <button type="button" title="存入清影摘录" @mousedown.prevent @click="doExcerpt">摘录</button>
+        <button type="button" title="在写作浮窗中改写或回复" @mousedown.prevent @click="doWrite">写作</button>
         <span class="sep" />
-        <button v-if="payload?.app" type="button" class="mute" :title="`不再在 ${payload.app} 中自动弹出`" @click="offThisApp">禁</button>
-        <button type="button" class="mute" title="关闭（Esc）" aria-label="关闭" @mousedown.prevent="api.selbarHide()" @click.prevent="api.selbarHide()">✕</button>
+        <button v-if="payload?.app" type="button" class="mute" :title="`不再在 ${payload.app} 中自动弹出`" @mousedown.prevent @click="offThisApp">禁</button>
+        <button type="button" class="mute" title="关闭（Esc）" aria-label="关闭" @mousedown.prevent="closeBar" @click.prevent="closeBar">✕</button>
       </div>
       <div v-if="msg" class="toast">{{ msg }}</div>
       <div v-if="cardTitle" class="card">

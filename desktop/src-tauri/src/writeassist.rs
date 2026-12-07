@@ -62,6 +62,11 @@ pub fn is_own_window(hwnd: isize) -> bool {
 pub(crate) fn copy_selection_now() -> Copied {
     sys::copy_selection()
 }
+/// 专供全局划词浮窗使用的快速剪贴板探测：不等待长快捷键松手，超时更短，并拒绝 `CF_HDROP` 文件列表。
+#[cfg(windows)]
+pub(crate) fn probe_selection_fast() -> Copied {
+    sys::probe_selection_fast()
+}
 pub(crate) fn activate_window(hwnd: isize) -> bool {
     sys::activate(hwnd)
 }
@@ -626,6 +631,41 @@ mod sys {
                 }
                 return match read_unicode() {
                     Some(t) => Copied::Text(t),
+                    None => Copied::Nothing,
+                };
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Copied::Nothing
+    }
+
+    /// 供全局划词浮窗使用的快速选区探测：
+    /// 1. 剪贴板里有图片或文件时直接跳过，绝不覆盖用户数据；
+    /// 2. 最多等 120ms 让 Shift 等按键稳定，发一次 Ctrl+C，靠 `GetClipboardSequenceNumber` 变化判断是否有真正选区；
+    /// 3. 明确拒绝 `CF_HDROP`（文件列表），只读取 `CF_UNICODETEXT`。
+    pub fn probe_selection_fast() -> Copied {
+        if clip_has(CF_HDROP) || clip_has(CF_BITMAP) || clip_has(CF_DIB) {
+            return Copied::Skipped;
+        }
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(120) {
+            let down = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(*k)) } < 0);
+            if !down {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let before = unsafe { GetClipboardSequenceNumber() };
+        ctrl_combo(b'C' as u16);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(220) {
+            if unsafe { GetClipboardSequenceNumber() } != before {
+                std::thread::sleep(Duration::from_millis(20));
+                if clip_has(CF_HDROP) || !clip_has(CF_UNICODETEXT) {
+                    return Copied::Nothing;
+                }
+                return match read_unicode() {
+                    Some(text) => Copied::Text(text),
                     None => Copied::Nothing,
                 };
             }

@@ -11,6 +11,7 @@ use std::sync::Mutex;
 const EXT_ALIVE_SECS: i64 = 100;
 
 static EXT_SEEN: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+static EXT_SELBAR_SEEN: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
 /// 最近一次出浮标的程序，托盘里“在这个程序里不再出现”用。
 static LAST_APP: Mutex<String> = Mutex::new(String::new());
 
@@ -30,21 +31,43 @@ pub fn browser_family(exe: &str) -> Option<&'static str> {
     }
 }
 
-/// 扩展报到。
+/// 扩展报到（兼容旧扩展：同时认为写作与划词均在线）。
 pub fn mark_ext(family: &str, now: i64) {
+    mark_ext_caps(family, true, true, now);
+}
+
+/// 扩展按能力分别报到：若用户在扩展里关掉了划词工具条，只屏蔽写作浮标、不屏蔽桌面全局划词浮窗。
+pub fn mark_ext_caps(family: &str, writing: bool, selbar: bool, now: i64) {
     let f = family.trim().to_lowercase();
     if !["chrome", "edge", "firefox", "opera"].contains(&f.as_str()) {
         return;
     }
-    let mut v = lock(&EXT_SEEN);
-    v.retain(|(n, _)| *n != f);
-    v.push((f, now));
+    {
+        let mut v = lock(&EXT_SEEN);
+        v.retain(|(n, _)| *n != f);
+        if writing {
+            v.push((f.clone(), now));
+        }
+    }
+    {
+        let mut v = lock(&EXT_SELBAR_SEEN);
+        v.retain(|(n, _)| *n != f);
+        if selbar {
+            v.push((f, now));
+        }
+    }
 }
 
-/// 这个程序里扩展正在负责吗。
+/// 这个程序里扩展正在负责写作浮标吗。
 pub fn ext_covers(exe: &str, now: i64) -> bool {
     let Some(fam) = browser_family(exe) else { return false };
     lock(&EXT_SEEN).iter().any(|(n, t)| n == fam && now - *t <= EXT_ALIVE_SECS)
+}
+
+/// 这个程序里扩展正在负责划词工具条吗。
+pub fn ext_covers_selbar(exe: &str, now: i64) -> bool {
+    let Some(fam) = browser_family(exe) else { return false };
+    lock(&EXT_SELBAR_SEEN).iter().any(|(n, t)| n == fam && now - *t <= EXT_ALIVE_SECS)
 }
 
 /// 名称、说明里带这些词的输入框不出浮标（密码、验证码、银行卡、身份证……）。

@@ -42,4 +42,5 @@ export const writeApi = {
   selbarFit: (w: number, h: number) => invoke<void>('selbar_fit', { w, h }),
   selbarOffApp: () => invoke<string>('selbar_off_app'),
   onSelbarShow: (cb: (p: SelbarPayload) => void): Promise<UnlistenFn> => listen<SelbarPayload>('selbar://show', (e) => cb(e.payload)),
+  onSelbarHide: (cb: () => void): Promise<UnlistenFn> => listen('selbar://hide', () => cb()),
 }

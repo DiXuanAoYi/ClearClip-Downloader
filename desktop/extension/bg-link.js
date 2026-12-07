@@ -46,10 +46,12 @@ function browserFamily() {
   return 'chrome'
 }
 
-/** 写作浮窗开着时每次轮询报一次到（让清影知道这个浏览器里扩展在负责输入框）。 */
-async function pingWriting() {
+/** 写作浮窗或划词工具条开着时每次轮询报一次到（让清影按能力在对应浏览器里去重）。 */
+async function pingWriting(f) {
   try {
-    await call('/api/v1/ai/status?ext=' + browserFamily())
+    const w = f?.writing ? 1 : 0
+    const s = f?.selbar ? 1 : 0
+    await call('/api/v1/ai/status?ext=' + browserFamily() + '&writing=' + w + '&selbar=' + s)
   } catch (e) {
     logErr('pingWriting', e) // 清影没有运行：下次再报
   }
@@ -62,7 +64,7 @@ async function pollOnce() {
     const cfg = await getConfig()
     if (!cfg.port || !cfg.token) return
     const f = await getFeatures()
-    if (f.writing) await pingWriting()
+    if (f.writing || f.selbar) await pingWriting(f)
     if (f.progress) await pollProgress()
     if (f.loginAsk) await pollLogin(cfg)
   } finally {
