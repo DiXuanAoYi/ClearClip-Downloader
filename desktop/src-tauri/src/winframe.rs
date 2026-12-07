@@ -85,7 +85,8 @@ pub fn show_no_activate(w: &tauri::WebviewWindow) {
     let raw = hwnd.0 as isize;
     let _ = w.run_on_main_thread(move || {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, ShowWindow, GWL_EXSTYLE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
         let h = raw as windows_sys::Win32::Foundation::HWND;
         // SAFETY: 句柄是本进程刚创建的窗口，在它所属的界面线程上操作。
@@ -93,14 +94,63 @@ pub fn show_no_activate(w: &tauri::WebviewWindow) {
             let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
             SetWindowLongW(h, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as i32);
             ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     });
+}
+
+/// 隐藏通过 `show_no_activate` 显示的无焦点小窗：直接走 Win32 `SW_HIDE`，
+/// 避免 Tauri/tao 缓存的可见性状态与 `ShowWindow(SW_SHOWNOACTIVATE)` 不同步导致 `w.hide()` 失效。
+#[cfg(windows)]
+pub fn hide_win(w: &tauri::WebviewWindow) {
+    let Ok(hwnd) = w.hwnd() else { return };
+    let raw = hwnd.0 as isize;
+    let _ = w.run_on_main_thread(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        let h = raw as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: 句柄是本进程创建的窗口，在它所属的界面线程上操作。
+        unsafe {
+            ShowWindow(h, SW_HIDE);
+        }
+    });
+}
+
+/// 查询小窗当前是否真实可见及其屏幕物理像素矩形 `(left, top, right, bottom)`。
+#[cfg(windows)]
+pub fn visible_rect(w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    let hwnd = w.hwnd().ok()?;
+    let h = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: 只读查询本进程窗口的可见性与屏幕坐标。
+    unsafe {
+        if IsWindowVisible(h) == 0 {
+            return None;
+        }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(h, &mut r) == 0 {
+            return None;
+        }
+        Some((r.left, r.top, r.right, r.bottom))
+    }
 }
 
 #[cfg(not(windows))]
 #[allow(dead_code)]
 pub fn show_no_activate(w: &tauri::WebviewWindow) {
     let _ = w.show();
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn hide_win(w: &tauri::WebviewWindow) {
+    let _ = w.hide();
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn visible_rect(_w: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    None
 }
 
 #[cfg(not(windows))]

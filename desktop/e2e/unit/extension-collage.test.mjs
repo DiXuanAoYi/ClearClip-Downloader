@@ -248,6 +248,24 @@ const imgs = [
   assert.equal(clamped.h, 500)
   assert.equal(clamped.x, 500)
   assert.equal(clamped.y, 500)
+
+  // 画布裁切支持向外扩展（负起点 + 超出原画布宽高）
+  const outCrop = C.clampCanvasCropRect({ x: -120, y: -80, w: 1400, h: 1200 }, 24, 0)
+  assert.deepEqual(plain(outCrop), { x: -120, y: -80, w: 1400, h: 1200 })
+
+  // 锁定比例时以当前中心为基准扩展，允许负坐标
+  const outRatio = C.clampCanvasCropRect({ x: 0, y: 0, w: 1000, h: 600 }, 24, 1)
+  assert.equal(outRatio.w, 1000)
+  assert.equal(outRatio.h, 1000)
+  assert.equal(outRatio.x, 0)
+  assert.equal(outRatio.y, -200)
+
+  // 工作区自动包住原画布与向外扩展后的裁切框
+  const ws = C.cropWorkspaceBounds(1000, 800, { x: -400, y: -200, w: 2000, h: 1400 })
+  assert.ok(ws.minX < -400)
+  assert.ok(ws.minY < -200)
+  assert.ok(ws.minX + ws.width > 1600)
+  assert.ok(ws.minY + ws.height > 1200)
 }
 
 console.log('extension-collage: ok')

@@ -64,6 +64,8 @@
     history: [],
     future: [],
     viewScale: 1,
+    viewOffsetX: 0,
+    viewOffsetY: 0,
     loading: false,
   }
 
@@ -283,11 +285,44 @@
     ctx.closePath()
   }
 
-  /** 将当前布局绘制到目标 2D 上下文（支持预览缩放、分页偏移与导出）。 */
-  function renderToContext(ctx, layout, { scale = 1, offsetY = 0, outW = layout.canvasW, outH = layout.canvasH, showOverlay = false } = {}) {
+  function fillCanvasBg(ctx, x, y, w, h, showOverlay, scale) {
+    if (st.bg !== 'transparent') {
+      ctx.fillStyle = st.bg
+      ctx.fillRect(x, y, w, h)
+    } else if (showOverlay) {
+      const sz = Math.max(8, 12 / (scale || 1))
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(x, y, w, h)
+      ctx.clip()
+      ctx.fillStyle = '#d6dce6'
+      ctx.fillRect(x, y, w, h)
+      ctx.fillStyle = '#f2f5fa'
+      const x0 = Math.floor(x / sz) * sz
+      const y0 = Math.floor(y / sz) * sz
+      for (let py = y0; py < y + h; py += sz) {
+        const row = Math.round(py / sz)
+        for (let px = x0 + (((row % 2) + 2) % 2) * sz; px < x + w; px += sz * 2) {
+          ctx.fillRect(px, py, sz, sz)
+        }
+      }
+      ctx.restore()
+    }
+  }
+
+  /** 将当前布局绘制到目标 2D 上下文（支持预览缩放、分页偏移、画布外扩工作区与导出）。 */
+  function renderToContext(
+    ctx,
+    layout,
+    { scale = 1, offsetY = 0, outW = layout.canvasW, outH = layout.canvasH, viewOffsetX = 0, viewOffsetY = 0, viewW = layout.canvasW, viewH = layout.canvasH, showOverlay = false } = {},
+  ) {
     ctx.save()
     ctx.clearRect(0, 0, outW, outH)
-    if (st.bg !== 'transparent') {
+    const hasApron = showOverlay && Boolean(st.canvasCrop)
+    if (hasApron) {
+      ctx.fillStyle = '#111827'
+      ctx.fillRect(0, 0, outW, outH)
+    } else if (st.bg !== 'transparent') {
       ctx.fillStyle = st.bg
       ctx.fillRect(0, 0, outW, outH)
     } else if (showOverlay) {
@@ -302,7 +337,14 @@
     }
 
     ctx.scale(scale, scale)
-    ctx.translate(0, -offsetY)
+    ctx.translate(-viewOffsetX, -(offsetY + viewOffsetY))
+
+    if (hasApron) {
+      // 画布裁切模式：原画布与向外扩展的新画布区域都实时预览背景色/透明底
+      fillCanvasBg(ctx, 0, 0, layout.canvasW, layout.canvasH, true, scale)
+      const cr = st.canvasCrop.rect
+      fillCanvasBg(ctx, cr.x, cr.y, cr.w, cr.h, true, scale)
+    }
 
     const byId = new Map(st.items.map((x, idx) => [x.id, { it: x, idx }]))
     const r = st.radius
@@ -409,22 +451,40 @@
       ctx.restore()
     }
 
-    // 画布裁切覆盖层
+    // 画布裁切覆盖层（含原画布虚线边界提示，便于观察向内裁切与向外扩充）
     if (showOverlay && st.canvasCrop) {
-      drawCropOverlay(ctx, st.canvasCrop.rect, layout.canvasW, layout.canvasH, scale)
+      ctx.save()
+      ctx.strokeStyle = 'rgba(75, 227, 208, 0.78)'
+      ctx.lineWidth = Math.max(1, 1.5 / scale)
+      ctx.setLineDash([7 / scale, 5 / scale])
+      ctx.strokeRect(0, 0, layout.canvasW, layout.canvasH)
+      ctx.restore()
+      drawCropOverlay(ctx, st.canvasCrop.rect, { minX: viewOffsetX, minY: viewOffsetY, width: viewW, height: viewH }, scale)
     }
     ctx.restore()
   }
 
-  /** 绘制通用裁切遮罩 + 三分线 + 8 个拖拽手柄。 */
-  function drawCropOverlay(ctx, rect, maxW, maxH, scale) {
+  /** 绘制通用裁切遮罩 + 三分线 + 8 个拖拽手柄。bounds 支持 (maxW, maxH, scale) 或 ({minX, minY, width, height}, scale)。 */
+  function drawCropOverlay(ctx, rect, boundsOrMaxW, maxHOrScale, maybeScale) {
+    const isObj = typeof boundsOrMaxW === 'object' && boundsOrMaxW !== null
+    const minX = isObj ? boundsOrMaxW.minX : 0
+    const minY = isObj ? boundsOrMaxW.minY : 0
+    const maxX = isObj ? minX + boundsOrMaxW.width : boundsOrMaxW
+    const maxY = isObj ? minY + boundsOrMaxW.height : maxHOrScale
+    const scale = isObj ? maxHOrScale : maybeScale
     const { x, y, w, h } = rect
     ctx.save()
     ctx.fillStyle = 'rgba(7, 12, 22, 0.58)'
-    ctx.fillRect(0, 0, maxW, Math.max(0, y))
-    ctx.fillRect(0, y + h, maxW, Math.max(0, maxH - (y + h)))
-    ctx.fillRect(0, y, Math.max(0, x), h)
-    ctx.fillRect(x + w, y, Math.max(0, maxW - (x + w)), h)
+    const topH = Math.max(0, y - minY)
+    const botY = y + h
+    const botH = Math.max(0, maxY - botY)
+    const leftW = Math.max(0, x - minX)
+    const rightX = x + w
+    const rightW = Math.max(0, maxX - rightX)
+    if (topH > 0) ctx.fillRect(minX, minY, maxX - minX, topH)
+    if (botH > 0) ctx.fillRect(minX, botY, maxX - minX, botH)
+    if (leftW > 0) ctx.fillRect(minX, y, leftW, h)
+    if (rightW > 0) ctx.fillRect(rightX, y, rightW, h)
 
     ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = Math.max(1.5, 2 / scale)
@@ -471,17 +531,41 @@
     if (!stage || !cv) return
     const availW = Math.max(260, stage.clientWidth - 36)
     const availH = Math.max(220, stage.clientHeight - 36)
-    const fitScale = Math.min(1, availW / st.layout.canvasW, availH / st.layout.canvasH)
+    let viewOffsetX = 0
+    let viewOffsetY = 0
+    let viewW = st.layout.canvasW
+    let viewH = st.layout.canvasH
+    if (st.canvasCrop) {
+      if (!st.canvasCrop.ws) {
+        st.canvasCrop.ws = C.cropWorkspaceBounds(st.layout.canvasW, st.layout.canvasH, st.canvasCrop.rect)
+      }
+      viewOffsetX = st.canvasCrop.ws.minX
+      viewOffsetY = st.canvasCrop.ws.minY
+      viewW = st.canvasCrop.ws.width
+      viewH = st.canvasCrop.ws.height
+    }
+    const fitScale = Math.min(1, availW / viewW, availH / viewH)
     const dpr = Math.min(2, window.devicePixelRatio || 1)
     st.viewScale = fitScale
-    const cssW = Math.max(1, Math.round(st.layout.canvasW * fitScale))
-    const cssH = Math.max(1, Math.round(st.layout.canvasH * fitScale))
+    st.viewOffsetX = viewOffsetX
+    st.viewOffsetY = viewOffsetY
+    const cssW = Math.max(1, Math.round(viewW * fitScale))
+    const cssH = Math.max(1, Math.round(viewH * fitScale))
     cv.style.width = `${cssW}px`
     cv.style.height = `${cssH}px`
     cv.width = Math.max(1, Math.round(cssW * dpr))
     cv.height = Math.max(1, Math.round(cssH * dpr))
     const ctx = cv.getContext('2d')
-    renderToContext(ctx, st.layout, { scale: fitScale * dpr, outW: cv.width, outH: cv.height, showOverlay: true })
+    renderToContext(ctx, st.layout, {
+      scale: fitScale * dpr,
+      outW: cv.width,
+      outH: cv.height,
+      viewOffsetX,
+      viewOffsetY,
+      viewW,
+      viewH,
+      showOverlay: true,
+    })
     updateExportInfo()
     updateSelBar()
   }
@@ -768,8 +852,8 @@
     const cv = $('cCanvas')
     const r = cv.getBoundingClientRect()
     return {
-      x: (e.clientX - r.left) / (st.viewScale || 1),
-      y: (e.clientY - r.top) / (st.viewScale || 1),
+      x: (e.clientX - r.left) / (st.viewScale || 1) + (st.viewOffsetX || 0),
+      y: (e.clientY - r.top) / (st.viewScale || 1) + (st.viewOffsetY || 0),
     }
   }
 
@@ -793,19 +877,21 @@
     return 'new'
   }
 
-  /** 根据手柄拖拽计算新的裁切矩形。 */
-  function dragCropRect(drag, pt, maxW, maxH, minSize, aspect) {
+  /** 根据手柄拖拽计算新的裁切矩形；allowOutside=true 时支持向画布外扩充。 */
+  function dragCropRect(drag, pt, maxW, maxH, minSize, aspect, { allowOutside = false } = {}) {
     const { mode, orig, startPt } = drag
     const dx = pt.x - startPt.x
     const dy = pt.y - startPt.y
+    const clampFn = (rect, asp) =>
+      allowOutside ? C.clampCanvasCropRect(rect, minSize, asp) : C.clampCropRect(rect, maxW, maxH, minSize, asp)
     if (mode === 'move') {
-      return C.clampCropRect({ x: orig.x + dx, y: orig.y + dy, w: orig.w, h: orig.h }, maxW, maxH, minSize, 0)
+      return clampFn({ x: orig.x + dx, y: orig.y + dy, w: orig.w, h: orig.h }, 0)
     }
     if (mode === 'new') {
-      const x1 = Math.max(0, Math.min(maxW, startPt.x))
-      const y1 = Math.max(0, Math.min(maxH, startPt.y))
-      const x2 = Math.max(0, Math.min(maxW, pt.x))
-      const y2 = Math.max(0, Math.min(maxH, pt.y))
+      const x1 = allowOutside ? startPt.x : Math.max(0, Math.min(maxW, startPt.x))
+      const y1 = allowOutside ? startPt.y : Math.max(0, Math.min(maxH, startPt.y))
+      const x2 = allowOutside ? pt.x : Math.max(0, Math.min(maxW, pt.x))
+      const y2 = allowOutside ? pt.y : Math.max(0, Math.min(maxH, pt.y))
       let w = Math.max(minSize, Math.abs(x2 - x1))
       let h = Math.max(minSize, Math.abs(y2 - y1))
       if (aspect > 0) {
@@ -814,16 +900,16 @@
       }
       const x = x2 >= x1 ? x1 : x1 - w
       const y = y2 >= y1 ? y1 : y1 - h
-      return C.clampCropRect({ x, y, w, h }, maxW, maxH, minSize, aspect)
+      return clampFn({ x, y, w, h }, aspect)
     }
     let left = orig.x
     let top = orig.y
     let right = orig.x + orig.w
     let bottom = orig.y + orig.h
-    if (mode.includes('w')) left = Math.min(right - minSize, Math.max(0, orig.x + dx))
-    if (mode.includes('e')) right = Math.max(left + minSize, Math.min(maxW, orig.x + orig.w + dx))
-    if (mode.includes('n')) top = Math.min(bottom - minSize, Math.max(0, orig.y + dy))
-    if (mode.includes('s')) bottom = Math.max(top + minSize, Math.min(maxH, orig.y + orig.h + dy))
+    if (mode.includes('w')) left = Math.min(right - minSize, allowOutside ? orig.x + dx : Math.max(0, orig.x + dx))
+    if (mode.includes('e')) right = Math.max(left + minSize, allowOutside ? orig.x + orig.w + dx : Math.min(maxW, orig.x + orig.w + dx))
+    if (mode.includes('n')) top = Math.min(bottom - minSize, allowOutside ? orig.y + dy : Math.max(0, orig.y + dy))
+    if (mode.includes('s')) bottom = Math.max(top + minSize, allowOutside ? orig.y + orig.h + dy : Math.min(maxH, orig.y + orig.h + dy))
     let w = Math.max(minSize, right - left)
     let h = Math.max(minSize, bottom - top)
     if (aspect > 0) {
@@ -834,13 +920,16 @@
       if (mode.includes('w')) left = right - w
       if (mode.includes('n')) top = bottom - h
     }
-    return C.clampCropRect({ x: left, y: top, w, h }, maxW, maxH, minSize, aspect)
+    return clampFn({ x: left, y: top, w, h }, aspect)
   }
 
   function updateCanvasCropInfo() {
     if (!st.canvasCrop) return
     const r = st.canvasCrop.rect
-    $('cCanvasCropInfo').textContent = `${r.w} × ${r.h} px（起点 ${r.x}, ${r.y}）`
+    const cw = st.layout.canvasW
+    const ch = st.layout.canvasH
+    const expanded = r.x < 0 || r.y < 0 || r.x + r.w > cw || r.y + r.h > ch
+    $('cCanvasCropInfo').textContent = `${r.w} × ${r.h} px（起点 ${r.x}, ${r.y}${expanded ? ' · 向外扩展' : ''}）`
     document.querySelectorAll('#cCanvasCropRatios button').forEach((b) => b.classList.toggle('on', b.dataset.ratio === st.canvasCrop.ratio))
   }
 
@@ -853,8 +942,10 @@
     }
     const cw = st.layout.canvasW
     const ch = st.layout.canvasH
+    const rect = { x: 0, y: 0, w: cw, h: ch }
     st.canvasCrop = {
-      rect: { x: 0, y: 0, w: cw, h: ch },
+      rect,
+      ws: C.cropWorkspaceBounds(cw, ch, rect),
       ratio: 'free',
       aspect: 0,
       drag: null,
@@ -863,7 +954,7 @@
     updateCanvasCropInfo()
     renderList()
     recomputeAndDraw()
-    cMsg('拖动裁切框的边角调整画布范围，按 Enter 应用、Esc 取消')
+    cMsg('拖动裁切框的边角可向内裁切或向外扩展画布，按 Enter 应用、Esc 取消')
   }
 
   function cancelCanvasCrop() {
@@ -942,7 +1033,9 @@
   function onPointerMove(e) {
     const pt = canvasPoint(e)
     if (st.canvasCrop?.drag) {
-      st.canvasCrop.rect = dragCropRect(st.canvasCrop.drag, pt, st.layout.canvasW, st.layout.canvasH, 24, st.canvasCrop.aspect)
+      st.canvasCrop.rect = dragCropRect(st.canvasCrop.drag, pt, st.layout.canvasW, st.layout.canvasH, 24, st.canvasCrop.aspect, {
+        allowOutside: true,
+      })
       updateCanvasCropInfo()
       recomputeAndDraw()
       return
@@ -1023,6 +1116,8 @@
   function onPointerUp(e) {
     if (st.canvasCrop?.drag) {
       st.canvasCrop.drag = null
+      st.canvasCrop.ws = C.cropWorkspaceBounds(st.layout.canvasW, st.layout.canvasH, st.canvasCrop.rect)
+      recomputeAndDraw()
       return
     }
     if (!st.drag) return
@@ -1520,18 +1615,30 @@
     // 画布裁切条按钮
     $('cCanvasCropCancel').onclick = cancelCanvasCrop
     $('cCanvasCropApply').onclick = applyCanvasCrop
+    $('cCanvasCropExpand').onclick = () => {
+      if (!st.canvasCrop) return
+      const r = st.canvasCrop.rect
+      const step = 100
+      st.canvasCrop.rect = C.clampCanvasCropRect(
+        { x: r.x - step, y: r.y - step, w: r.w + step * 2, h: r.h + step * 2 },
+        24,
+        st.canvasCrop.aspect,
+      )
+      st.canvasCrop.ws = C.cropWorkspaceBounds(st.layout.canvasW, st.layout.canvasH, st.canvasCrop.rect)
+      updateCanvasCropInfo()
+      recomputeAndDraw()
+    }
     $('cCanvasCropFit').onclick = () => {
       if (!st.canvasCrop) return
       const b = C.contentBounds(st.layout.boxes, labelHeight())
       if (!b) return
       const pad = st.padding
-      st.canvasCrop.rect = C.clampCropRect(
+      st.canvasCrop.rect = C.clampCanvasCropRect(
         { x: b.minX - pad, y: b.minY - pad, w: b.width + pad * 2, h: b.height + pad * 2 },
-        st.layout.canvasW,
-        st.layout.canvasH,
         24,
         st.canvasCrop.aspect,
       )
+      st.canvasCrop.ws = C.cropWorkspaceBounds(st.layout.canvasW, st.layout.canvasH, st.canvasCrop.rect)
       updateCanvasCropInfo()
       recomputeAndDraw()
     }
@@ -1543,7 +1650,8 @@
         st.canvasCrop.ratio = ratio
         st.canvasCrop.aspect = aspect
         if (aspect > 0) {
-          st.canvasCrop.rect = C.clampCropRect(st.canvasCrop.rect, st.layout.canvasW, st.layout.canvasH, 24, aspect)
+          st.canvasCrop.rect = C.clampCanvasCropRect(st.canvasCrop.rect, 24, aspect)
+          st.canvasCrop.ws = C.cropWorkspaceBounds(st.layout.canvasW, st.layout.canvasH, st.canvasCrop.rect)
         }
         updateCanvasCropInfo()
         recomputeAndDraw()

@@ -39,9 +39,18 @@ const TERMINAL_EXES: &[&str] = &[
     "wt.exe",
 ];
 
+/// 系统外壳/文件管理器名单：绝不对其使用借用剪贴板取词（在资源管理器里按 Ctrl+C 会复制选中文件），
+/// 仅在 UIA TextPattern 明确读到选中文字（如重命名文件、地址栏）时弹出。
+const SHELL_EXES: &[&str] = &["explorer.exe", "searchhost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe", "taskmgr.exe", "lockapp.exe"];
+
 pub fn is_terminal_exe(exe: &str) -> bool {
     let e = exe.trim().to_lowercase();
     !e.is_empty() && TERMINAL_EXES.iter().any(|t| *t == e)
+}
+
+pub fn is_shell_exe(exe: &str) -> bool {
+    let e = exe.trim().to_lowercase();
+    !e.is_empty() && SHELL_EXES.iter().any(|t| *t == e)
 }
 
 #[derive(Debug, Clone)]
@@ -163,10 +172,10 @@ pub fn user_close(app: &AppHandle) {
     hide(app);
 }
 
-/// 刚被用户关闭不久（600ms 内），或者是关闭时同一段文字：不要再弹。
+/// 刚被用户关闭不久（800ms 内），或者是关闭时同一段文字：不要再弹。
 #[cfg(any(windows, test))]
 fn recently_closed(app_exe: &str, raw: &str) -> bool {
-    if unix_ms().saturating_sub(CLOSED_AT_MS.load(Ordering::Relaxed)) < 600 {
+    if unix_ms().saturating_sub(CLOSED_AT_MS.load(Ordering::Relaxed)) < 800 {
         return true;
     }
     !raw.is_empty() && *lock(&CLOSED_KEY) == close_key(app_exe, raw)
@@ -175,7 +184,7 @@ fn recently_closed(app_exe: &str, raw: &str) -> bool {
 /// 隐藏全局划词浮窗。
 pub fn hide(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.hide();
+        crate::winframe::hide_win(&w);
     }
 }
 
@@ -402,14 +411,20 @@ mod win {
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
     use windows::core::Interface;
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::{HWND, POINT as WinPoint, RECT};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+        UIA_DataItemControlTypeId, UIA_HeaderItemControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
+        UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId, UIA_SliderControlTypeId, UIA_StatusBarControlTypeId,
+        UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId,
+        UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID,
+    };
     use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, MSG, MSLLHOOKSTRUCT,
-        WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+        WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
     };
 
     enum Ev {
@@ -487,7 +502,7 @@ mod win {
                         let _ = lock(tx).send(e);
                     }
                 }
-                WM_RBUTTONDOWN | WM_MOUSEWHEEL => {
+                WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL => {
                     if let Some(tx) = TX.get() {
                         let _ = lock(tx).send(Ev::Dismiss { x, y });
                     }
@@ -522,50 +537,91 @@ mod win {
 
     fn point_in_selbar(app: &AppHandle, x: i32, y: i32) -> bool {
         let Some(w) = app.get_webview_window(LABEL) else { return false };
-        if !w.is_visible().unwrap_or(false) {
-            return false;
-        }
-        let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) else { return false };
-        x >= pos.x && x <= pos.x + sz.width as i32 && y >= pos.y && y <= pos.y + sz.height as i32
+        let Some((l, t, r, b)) = crate::winframe::visible_rect(&w) else { return false };
+        x >= l && x <= r && y >= t && y <= b
     }
 
-    /// UIA 取词结果：有选中文字 / 控件支持文本模式但没选中 / 控件不支持（大多数自绘界面、Electron、游戏、Office 等）。
+    /// 明确属于非文本交互控件（文件列表项、按钮、滚动条、标题栏、图标等），点击/拖动它们绝不弹出划词浮窗。
+    fn is_non_text_control(ct: UIA_CONTROLTYPE_ID) -> bool {
+        matches!(
+            ct,
+            UIA_ListItemControlTypeId
+                | UIA_TreeItemControlTypeId
+                | UIA_DataItemControlTypeId
+                | UIA_ButtonControlTypeId
+                | UIA_MenuItemControlTypeId
+                | UIA_TabItemControlTypeId
+                | UIA_ThumbControlTypeId
+                | UIA_ScrollBarControlTypeId
+                | UIA_TitleBarControlTypeId
+                | UIA_ImageControlTypeId
+                | UIA_CheckBoxControlTypeId
+                | UIA_RadioButtonControlTypeId
+                | UIA_SliderControlTypeId
+                | UIA_ToolBarControlTypeId
+                | UIA_HeaderItemControlTypeId
+                | UIA_MenuControlTypeId
+                | UIA_StatusBarControlTypeId
+                | UIA_ToolTipControlTypeId
+        )
+    }
+
+    /// UIA 取词结果：有选中文字 / 明确没有选中文字（或非文本控件） / 控件不支持文本模式。
     enum Uia {
         Text(String),
         NoSelection,
         Unsupported,
     }
 
-    fn uia_selected_text(auto: &IUIAutomation) -> Uia {
+    fn uia_extract_from(el: &IUIAutomationElement) -> Uia {
+        if let Ok(pat) = unsafe { el.GetCurrentPattern(UIA_TextPatternId) } {
+            if let Ok(tp) = pat.cast::<IUIAutomationTextPattern>() {
+                if let Ok(arr) = unsafe { tp.GetSelection() } {
+                    let len = unsafe { arr.Length() }.unwrap_or(0);
+                    if len <= 0 {
+                        return Uia::NoSelection;
+                    }
+                    if let Ok(range) = unsafe { arr.GetElement(0) } {
+                        if let Ok(raw) = unsafe { range.GetText(4000) } {
+                            let cleaned = clean_copy_text(&raw.to_string());
+                            return if cleaned.chars().count() >= 2 { Uia::Text(cleaned) } else { Uia::NoSelection };
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(ct) = unsafe { el.CurrentControlType() } {
+            if is_non_text_control(ct) {
+                return Uia::NoSelection;
+            }
+        }
+        Uia::Unsupported
+    }
+
+    fn uia_selected_text(auto: &IUIAutomation, x: i32, y: i32) -> Uia {
+        if let Ok(el_pt) = unsafe { auto.ElementFromPoint(WinPoint { x, y }) } {
+            match uia_extract_from(&el_pt) {
+                Uia::Text(t) => return Uia::Text(t),
+                Uia::NoSelection => {
+                    // 明确点在文件项/按钮/滚动条等非文本控件上时直接结束；若只是光标略微移出文本区再兜底查焦点元素
+                    if unsafe { el_pt.CurrentControlType() }.is_ok_and(is_non_text_control) {
+                        return Uia::NoSelection;
+                    }
+                }
+                Uia::Unsupported => {}
+            }
+        }
         let Ok(el) = (unsafe { auto.GetFocusedElement() }) else { return Uia::Unsupported };
-        let Ok(pat) = (unsafe { el.GetCurrentPattern(UIA_TextPatternId) }) else { return Uia::Unsupported };
-        let Ok(tp) = pat.cast::<IUIAutomationTextPattern>() else { return Uia::Unsupported };
-        let Ok(arr) = (unsafe { tp.GetSelection() }) else { return Uia::Unsupported };
-        let len = unsafe { arr.Length() }.unwrap_or(0);
-        if len <= 0 {
-            return Uia::NoSelection;
-        }
-        let Ok(range) = (unsafe { arr.GetElement(0) }) else { return Uia::Unsupported };
-        let Ok(raw) = (unsafe { range.GetText(4000) }) else { return Uia::Unsupported };
-        let cleaned = clean_copy_text(&raw.to_string());
-        if cleaned.chars().count() >= 2 {
-            Uia::Text(cleaned)
-        } else {
-            Uia::NoSelection
-        }
+        uia_extract_from(&el)
     }
 
     /// 点击是否落在 ✕ 按钮区域（浮窗最右上角）。WebView2 在“不抢焦点”窗口里偶尔收不到点击，所以关闭按钮由鼠标钩子兜底。
     fn in_close_zone(app: &AppHandle, x: i32, y: i32) -> bool {
         let Some(w) = app.get_webview_window(LABEL) else { return false };
-        if !w.is_visible().unwrap_or(false) {
-            return false;
-        }
-        let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) else { return false };
+        let Some((_l, t, r, _b)) = crate::winframe::visible_rect(&w) else { return false };
         let s = w.scale_factor().unwrap_or(1.0);
-        let right = pos.x + sz.width as i32;
-        let left = right - (38.0 * s) as i32;
-        x >= left && x <= right - (2.0 * s) as i32 && y >= pos.y && y <= pos.y + (40.0 * s) as i32
+        let left = r - (44.0 * s) as i32;
+        x >= left && x <= r && y >= t && y <= t + (44.0 * s) as i32
     }
 
     fn own_exe() -> String {
@@ -588,15 +644,21 @@ mod win {
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
         };
         let mut shown_at: Option<Instant> = None;
+        let mut shown_hwnd: isize = 0;
         loop {
-            match rx.recv_timeout(Duration::from_millis(800)) {
+            match rx.recv_timeout(Duration::from_millis(400)) {
                 Ok(Ev::Dismiss { x, y }) => {
                     if in_close_zone(&app, x, y) {
                         user_close(&app);
                         shown_at = None;
+                        shown_hwnd = 0;
                     } else if !point_in_selbar(&app, x, y) {
                         hide(&app);
                         shown_at = None;
+                        shown_hwnd = 0;
+                    } else {
+                        // 点在浮窗内部按钮上：顺延自动消失计时
+                        shown_at = Some(Instant::now());
                     }
                 }
                 Ok(Ev::Select { x, y, drag_dist_sq, double_click }) => {
@@ -619,19 +681,17 @@ mod win {
                         continue;
                     }
 
-                    let uia = auto.as_ref().map_or(Uia::Unsupported, uia_selected_text);
-                    let mut lazy = false;
+                    let uia = auto.as_ref().map_or(Uia::Unsupported, |a| uia_selected_text(a, x, y));
                     let mut raw = String::new();
                     match uia {
                         Uia::Text(t) => raw = t,
                         Uia::NoSelection => {
-                            log::info!("全局划词：{exe} 没有选中文字");
+                            log::debug!("全局划词：{exe} 没有选中文字或非文本控件");
                             continue;
                         }
-                        // 控件读不出选区：先弹出浮窗，用户真点按钮时再向原窗口取词（零副作用）
-                        Uia::Unsupported => lazy = !is_terminal_exe(&exe),
+                        Uia::Unsupported => {}
                     }
-                    if raw.is_empty() && cfg.auto_copy_fallback && !is_terminal_exe(&exe) {
+                    if raw.is_empty() && cfg.auto_copy_fallback && !is_terminal_exe(&exe) && !is_shell_exe(&exe) {
                         let prev = app.clipboard().read_text().ok();
                         if let Copied::Text(t) = crate::writeassist::copy_selection_now() {
                             raw = clean_copy_text(&t);
@@ -640,27 +700,19 @@ mod win {
                             ignore_clipboard(&app, &old);
                             let _ = app.clipboard().write_text(old);
                         }
-                        if raw.chars().count() < 2 {
-                            continue;
-                        }
-                        lazy = false;
                     }
 
-                    if raw.is_empty() && !lazy {
+                    // 严格保证：没有真正选中文字（≥2 字符）绝不弹出浮窗，杜绝点击/双击文件误弹
+                    if raw.chars().count() < 2 {
                         continue;
                     }
                     if recently_closed(&exe, &raw) {
                         continue;
                     }
-                    log::info!("全局划词：在 {exe} 弹出（{}）", if lazy { "点按钮时再取词" } else { "已取到文字" });
+                    log::info!("全局划词：在 {exe} 弹出（已取到 {} 字）", raw.chars().count());
 
-                    let payload = SelbarPayload {
-                        text: collapse_text(&raw),
-                        has_text: !raw.is_empty(),
-                        raw_text: raw,
-                        app: exe,
-                        seq: SEQ.fetch_add(1, Ordering::Relaxed),
-                    };
+                    let payload =
+                        SelbarPayload { text: collapse_text(&raw), has_text: true, raw_text: raw, app: exe, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
                     {
                         let mut s = lock(&STATE);
                         s.payload = Some(payload.clone());
@@ -668,11 +720,23 @@ mod win {
                     }
                     show_window(&app, (x, y), &payload);
                     shown_at = Some(Instant::now());
+                    shown_hwnd = hwnd;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if shown_at.is_some_and(|t| t.elapsed() > Duration::from_secs(9)) {
-                        hide(&app);
-                        shown_at = None;
+                    if let Some(t) = shown_at {
+                        let hovering = cursor_pos().is_some_and(|(cx, cy)| point_in_selbar(&app, cx, cy));
+                        if hovering {
+                            // 光标停在浮窗上（正在查看翻译/释义卡片或准备点按钮）：暂不自动收起
+                            shown_at = Some(Instant::now());
+                        } else {
+                            let fg = crate::writeassist::foreground().0;
+                            let switched = shown_hwnd != 0 && fg != 0 && fg != shown_hwnd && !crate::writeassist::is_own_window(fg);
+                            if switched || t.elapsed() > Duration::from_secs(5) {
+                                hide(&app);
+                                shown_at = None;
+                                shown_hwnd = 0;
+                            }
+                        }
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -709,6 +773,9 @@ mod tests {
         assert!(is_terminal_exe("WindowsTerminal.exe"));
         assert!(is_terminal_exe("powershell.exe"));
         assert!(!is_terminal_exe("notepad.exe"));
+        assert!(is_shell_exe("Explorer.EXE"));
+        assert!(is_shell_exe("searchhost.exe"));
+        assert!(!is_shell_exe("notepad.exe"));
         assert_eq!(clean_copy_text("\r\n  a\r\n  b\n\n"), "  a\n  b");
         assert_eq!(clean_copy_text("   \n\t "), "");
         assert_eq!(collapse_text("a\n  b\tc"), "a b c");

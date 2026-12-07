@@ -220,7 +220,7 @@ onBeforeUnmount(() => {
         <button type="button" title="在写作浮窗中改写或回复" @click="doWrite">写作</button>
         <span class="sep" />
         <button v-if="payload?.app" type="button" class="mute" :title="`不再在 ${payload.app} 中自动弹出`" @click="offThisApp">禁</button>
-        <button type="button" class="mute" title="关闭（Esc）" aria-label="关闭" @click="api.selbarHide()">✕</button>
+        <button type="button" class="mute" title="关闭（Esc）" aria-label="关闭" @mousedown.prevent="api.selbarHide()" @click.prevent="api.selbarHide()">✕</button>
       </div>
       <div v-if="msg" class="toast">{{ msg }}</div>
       <div v-if="cardTitle" class="card">

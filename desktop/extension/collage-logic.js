@@ -466,6 +466,63 @@
     return { x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) }
   }
 
+  /**
+   * 画布裁切矩形约束：允许向外扩展（x、y 可为负，x+w/y+h 可大于原画布），仅受最小边和 MAX_EDGE 限制。
+   */
+  function clampCanvasCropRect(rect, minSize = 24, aspect = 0, maxEdge = MAX_EDGE) {
+    const cap = Math.max(minSize, Math.round(num(maxEdge, MAX_EDGE)))
+    const minS = Math.max(1, Math.min(minSize, cap))
+    let x = num(rect?.x, 0)
+    let y = num(rect?.y, 0)
+    let w = clamp(num(rect?.w, minS), minS, cap)
+    let h = clamp(num(rect?.h, minS), minS, cap)
+    if (aspect > 0) {
+      const cx = x + w / 2
+      const cy = y + h / 2
+      if (w / h > aspect) h = w / aspect
+      else w = h * aspect
+      if (w > cap) {
+        w = cap
+        h = w / aspect
+      }
+      if (h > cap) {
+        h = cap
+        w = h * aspect
+      }
+      w = Math.max(1, w)
+      h = Math.max(1, h)
+      x = cx - w / 2
+      y = cy - h / 2
+    }
+    return { x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) }
+  }
+
+  /**
+   * 画布裁切模式下的预览工作区边界：在当前画布四周留出可向外拖拽的留白区，并自动包住当前裁切框。
+   */
+  function cropWorkspaceBounds(canvasW, canvasH, cropRect, padRatio = 0.3) {
+    const cw = Math.max(1, num(canvasW, 1))
+    const ch = Math.max(1, num(canvasH, 1))
+    const basePad = Math.round(Math.max(180, Math.min(1200, Math.max(cw, ch) * padRatio)))
+    const extraPad = Math.round(Math.max(100, basePad * 0.45))
+    let minX = -basePad
+    let minY = -basePad
+    let maxX = cw + basePad
+    let maxY = ch + basePad
+    if (cropRect) {
+      minX = Math.min(minX, Math.round(cropRect.x) - extraPad)
+      minY = Math.min(minY, Math.round(cropRect.y) - extraPad)
+      maxX = Math.max(maxX, Math.round(cropRect.x + cropRect.w) + extraPad)
+      maxY = Math.max(maxY, Math.round(cropRect.y + cropRect.h) + extraPad)
+    }
+    return {
+      minX,
+      minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    }
+  }
+
   /** 计算图片在目标框内的绘制矩形（支持 contain/cover、局部缩放 zoom、焦点偏移 panX/panY ∈ [-1, 1]）。 */
   function imageDrawRect(imgW, imgH, boxW, boxH, fit = 'cover', zoom = 1, panX = 0, panY = 0) {
     const iw = Math.max(1, num(imgW, 1))
@@ -503,6 +560,8 @@
     inspectCanvasFit,
     fitLayoutToContent,
     clampCropRect,
+    clampCanvasCropRect,
+    cropWorkspaceBounds,
     imageDrawRect,
   }
 })()
