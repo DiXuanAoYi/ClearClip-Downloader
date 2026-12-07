@@ -499,9 +499,7 @@ pub fn auto_target_lang(text: &str) -> &'static str {
     if kana_or_hangul >= 2 {
         return "简体中文";
     }
-    if cjk >= 2 && cjk * 3 >= latin {
-        "English"
-    } else if cjk > 0 && latin == 0 {
+    if (cjk >= 2 && cjk * 3 >= latin) || (cjk > 0 && latin == 0) {
         "English"
     } else {
         "简体中文"
@@ -823,12 +821,12 @@ fn luhn_ok(digits: &[u8]) -> bool {
         sum += v;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn contains_bank_card(t: &str) -> bool {
     let mut run: Vec<u8> = Vec::new();
-    let check = |digits: &[u8]| -> bool { (16..=19).contains(&digits.len()) && matches!(digits[0], 3 | 4 | 5 | 6) && luhn_ok(digits) };
+    let check = |digits: &[u8]| -> bool { (16..=19).contains(&digits.len()) && matches!(digits[0], 3..=6) && luhn_ok(digits) };
     for ch in t.chars() {
         if let Some(d) = ch.to_digit(10) {
             run.push(d as u8);
