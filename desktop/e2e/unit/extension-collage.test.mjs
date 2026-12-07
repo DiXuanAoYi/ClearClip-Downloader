@@ -132,4 +132,122 @@ const imgs = [
   assert.equal(C.recommendLayout([{ w: 600, h: 600 }, { w: 600, h: 600 }, { w: 600, h: 600 }, { w: 600, h: 600 }]).mode, 'grid')
 }
 
+// ---- 方向约束移动（左右 / 上下 / 自定义角度 / Shift 45° 吸附）
+{
+  const h = C.constrainMove(120, 45, 'horizontal')
+  assert.equal(h.dx, 120)
+  assert.equal(h.dy, 0)
+
+  const v = C.constrainMove(120, -60, 'vertical')
+  assert.equal(v.dx, 0)
+  assert.equal(v.dy, -60)
+
+  // 45° 斜线投影：(100, 100) 沿 45° 投影仍为 (100, 100)
+  const a45 = C.constrainMove(100, 100, 'angle', 45)
+  assert.ok(Math.abs(a45.dx - 100) < 0.01)
+  assert.ok(Math.abs(a45.dy - 100) < 0.01)
+  // (100, 0) 沿 45° 投影应为 (50, 50)
+  const a45p = C.constrainMove(100, 0, 'angle', 45)
+  assert.ok(Math.abs(a45p.dx - 50) < 0.01)
+  assert.ok(Math.abs(a45p.dy - 50) < 0.01)
+
+  // 负角度 -45°：dx 与 dy 符号相反且绝对值相等
+  const an45 = C.constrainMove(80, -60, 'angle', -45)
+  assert.ok(Math.abs(an45.dx + an45.dy) < 0.01)
+
+  // Shift 45° 吸附
+  const s0 = C.snapAngle45(100, 10)
+  assert.equal(s0.angleDeg, 0)
+  assert.equal(Math.round(s0.dy), 0)
+  const s90 = C.snapAngle45(8, 100)
+  assert.equal(s90.angleDeg, 90)
+  assert.equal(Math.round(s90.dx), 0)
+
+  // snapBox 轴锁定：allowY=false 时绝不修改 y
+  const sy = C.snapBox({ id: 'a', x: 103, y: 52, w: 200, h: 100 }, [{ id: 'b', x: 100, y: 50, w: 200, h: 100 }], 1000, 1000, 8, { allowX: true, allowY: false })
+  assert.equal(sy.x, 100)
+  assert.equal(sy.y, 52)
+}
+
+// ---- 画布适应内容检查（溢出 / 多余留白 / 贴合转换）
+{
+  // 超出画布下边和右边
+  const over = C.inspectCanvasFit(
+    {
+      canvasW: 1000,
+      canvasH: 800,
+      boxes: [
+        { id: '1', x: -20, y: 10, w: 500, h: 400 },
+        { id: '2', x: 600, y: 500, w: 500, h: 400 },
+      ],
+    },
+    16,
+  )
+  assert.equal(over.hasOverflow, true)
+  assert.equal(over.needsFit, true)
+  assert.equal(over.overflow.left, 20)
+  assert.equal(over.overflow.right, 100)
+  assert.equal(over.overflow.bottom, 100)
+  assert.equal(over.idealW, 1120 + 32)
+  assert.equal(over.idealH, 890 + 32)
+  const fitted = C.fitLayoutToContent(
+    {
+      canvasW: 1000,
+      canvasH: 800,
+      boxes: [
+        { id: '1', x: -20, y: 10, w: 500, h: 400 },
+        { id: '2', x: 600, y: 500, w: 500, h: 400 },
+      ],
+    },
+    16,
+  )
+  assert.equal(fitted.canvasW, 1152)
+  assert.equal(fitted.canvasH, 922)
+  assert.equal(fitted.boxes[0].x, 16)
+  assert.equal(fitted.boxes[0].y, 16)
+  assert.equal(C.inspectCanvasFit(fitted, 16).needsFit, false)
+
+  // 画布底部留白过多（上移遮挡后的常见情况）
+  const blank = C.inspectCanvasFit(
+    {
+      canvasW: 1000,
+      canvasH: 2000,
+      boxes: [
+        { id: '1', x: 16, y: 16, w: 968, h: 600 },
+        { id: '2', x: 16, y: 500, w: 968, h: 600 },
+      ],
+    },
+    16,
+  )
+  assert.equal(blank.hasOverflow, false)
+  assert.equal(blank.extraBlank, true)
+  assert.equal(blank.needsFit, true)
+  assert.equal(blank.idealH, 1084 + 32)
+}
+
+// ---- 图片裁切与画布裁切矩形约束 + 隐藏图层过滤
+{
+  const src = C.croppedSourceRect(1000, 800, { x: 0.1, y: 0.25, w: 0.5, h: 0.5 })
+  assert.deepEqual(plain(src), { sx: 100, sy: 200, sw: 500, sh: 400 })
+  assert.equal(C.isCropped({ x: 0, y: 0, w: 1, h: 1 }), false)
+  assert.equal(C.isCropped({ x: 0.1, y: 0, w: 0.9, h: 1 }), true)
+  assert.deepEqual(plain(C.effectiveSize(1000, 800, 90, { x: 0, y: 0, w: 0.5, h: 0.5 })), { w: 400, h: 500 })
+
+  const visLayout = C.computeLayout(
+    [
+      { id: '1', w: 500, h: 500, visible: true },
+      { id: '2', w: 500, h: 500, visible: false },
+    ],
+    { mode: 'vertical', widthBase: 'original', padding: 0, gap: 0 },
+  )
+  assert.equal(visLayout.boxes.length, 1)
+  assert.equal(visLayout.canvasH, 500)
+
+  const clamped = C.clampCropRect({ x: 900, y: 900, w: 500, h: 500 }, 1000, 1000, 20, 1)
+  assert.equal(clamped.w, 500)
+  assert.equal(clamped.h, 500)
+  assert.equal(clamped.x, 500)
+  assert.equal(clamped.y, 500)
+}
+
 console.log('extension-collage: ok')

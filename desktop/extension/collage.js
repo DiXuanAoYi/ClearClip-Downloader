@@ -24,7 +24,7 @@
     standalone: false,
     page: '',
     title: '',
-    items: [], // [{ id, url, name, origIdx, bmp, thumbUrl, w, h, rot, flipX, zoom, panX, panY, fx, fy, fw, fh }]
+    items: [], // [{ id, url, name, origIdx, bmp, thumbUrl, w, h, rot, flipX, zoom, panX, panY, fx, fy, fw, fh, visible, locked, opacity, crop }]
     selId: null,
     workMode: 'auto', // 'auto' | 'free'
     autoMode: 'vertical', // 'vertical' | 'horizontal' | 'grid' | 'justified'
@@ -42,6 +42,9 @@
     lastRow: 'left',
     freeW: 1440,
     freeH: 1440,
+    moveMode: 'free', // 'free' | 'vertical' | 'horizontal' | 'angle'
+    moveAngle: 45,
+    checkFitOnSave: true,
     padding: 16,
     gap: 12,
     radius: 0,
@@ -53,7 +56,11 @@
     pageMaxH: 8000,
     layout: { canvasW: 1080, canvasH: 1080, boxes: [] },
     guides: [],
+    moveGuide: null,
     drag: null,
+    canvasCrop: null,
+    imgCrop: null,
+    fitModalResolve: null,
     history: [],
     future: [],
     viewScale: 1,
@@ -75,6 +82,7 @@
           bg: st.bg,
           format: st.format,
           quality: st.quality,
+          checkFitOnSave: st.checkFitOnSave,
         },
       })
     } catch { /* ignore */ }
@@ -96,6 +104,7 @@
       if (typeof p.bg === 'string') st.bg = p.bg
       if (['image/png', 'image/jpeg', 'image/webp'].includes(p.format)) st.format = p.format
       if (Number.isFinite(Number(p.quality))) st.quality = Number(p.quality)
+      if (typeof p.checkFitOnSave === 'boolean') st.checkFitOnSave = p.checkFitOnSave
     } catch { /* ignore */ }
   }
 
@@ -112,7 +121,22 @@
       autoMode: st.autoMode,
       freeW: st.freeW,
       freeH: st.freeH,
-      items: st.items.map(({ id, rot, flipX, zoom, panX, panY, fx, fy, fw, fh }) => ({ id, rot, flipX, zoom, panX, panY, fx, fy, fw, fh })),
+      items: st.items.map(({ id, rot, flipX, zoom, panX, panY, fx, fy, fw, fh, visible, locked, opacity, crop }) => ({
+        id,
+        rot,
+        flipX,
+        zoom,
+        panX,
+        panY,
+        fx,
+        fy,
+        fw,
+        fh,
+        visible: visible !== false,
+        locked: Boolean(locked),
+        opacity: opacity ?? 1,
+        crop: C.normalizeCrop(crop),
+      })),
     })
   }
 
@@ -136,7 +160,21 @@
     for (const m of s.items) {
       const it = byId.get(m.id)
       if (!it) continue
-      Object.assign(it, { rot: m.rot, flipX: m.flipX, zoom: m.zoom, panX: m.panX, panY: m.panY, fx: m.fx, fy: m.fy, fw: m.fw, fh: m.fh })
+      Object.assign(it, {
+        rot: m.rot,
+        flipX: m.flipX,
+        zoom: m.zoom,
+        panX: m.panX,
+        panY: m.panY,
+        fx: m.fx,
+        fy: m.fy,
+        fw: m.fw,
+        fh: m.fh,
+        visible: m.visible !== false,
+        locked: Boolean(m.locked),
+        opacity: m.opacity ?? 1,
+        crop: C.normalizeCrop(m.crop),
+      })
       next.push(it)
     }
     st.items = next
@@ -176,15 +214,17 @@
       return {
         canvasW: Math.max(200, Math.round(st.freeW)),
         canvasH: Math.max(200, Math.round(st.freeH)),
-        boxes: st.items.map((it) => ({
-          id: it.id,
-          x: Math.round(it.fx || 0),
-          y: Math.round(it.fy || 0),
-          w: Math.max(24, Math.round(it.fw || 200)),
-          h: Math.max(24, Math.round(it.fh || 200)),
-          fit: 'contain',
-          labelY: lh ? Math.round((it.fy || 0) + (it.fh || 200)) : 0,
-        })),
+        boxes: st.items
+          .filter((it) => it.visible !== false)
+          .map((it) => ({
+            id: it.id,
+            x: Math.round(it.fx || 0),
+            y: Math.round(it.fy || 0),
+            w: Math.max(24, Math.round(it.fw || 200)),
+            h: Math.max(24, Math.round(it.fh || 200)),
+            fit: 'contain',
+            labelY: lh ? Math.round((it.fy || 0) + (it.fh || 200)) : 0,
+          })),
       }
     }
     const presetW = SIZE_PRESETS[st.sizeMode]
@@ -270,10 +310,12 @@
       const entry = byId.get(box.id)
       if (!entry || !entry.it.bmp) continue
       const { it, idx } = entry
-      const eff = C.effectiveSize(it.w, it.h, it.rot)
+      const src = C.croppedSourceRect(it.w, it.h, it.crop)
+      const eff = C.effectiveSize(it.w, it.h, it.rot, it.crop)
       const dr = C.imageDrawRect(eff.w, eff.h, box.w, box.h, box.fit, it.zoom, it.panX, it.panY)
 
       ctx.save()
+      if ((it.opacity ?? 1) < 0.999) ctx.globalAlpha = Math.max(0.05, Math.min(1, it.opacity ?? 1))
       ctx.beginPath()
       roundedRectPath(ctx, box.x, box.y, box.w, box.h, r)
       ctx.clip()
@@ -288,7 +330,7 @@
       const swap = ((Math.round((it.rot || 0) / 90) % 2) + 2) % 2 === 1
       const drawW = swap ? dr.dh : dr.dw
       const drawH = swap ? dr.dw : dr.dh
-      ctx.drawImage(it.bmp, -drawW / 2, -drawH / 2, drawW, drawH)
+      ctx.drawImage(it.bmp, src.sx, src.sy, src.sw, src.sh, -drawW / 2, -drawH / 2, drawW, drawH)
       ctx.restore()
 
       if (st.showLabel && box.labelY) {
@@ -301,12 +343,13 @@
         ctx.fillText(label, box.x + 4, box.labelY + 15, Math.max(20, box.w - 8))
       }
 
-      if (showOverlay && it.id === st.selId) {
+      if (showOverlay && !st.canvasCrop && it.id === st.selId) {
         ctx.save()
-        ctx.strokeStyle = '#ffb547'
+        ctx.strokeStyle = it.locked ? '#94a3b8' : '#ffb547'
         ctx.lineWidth = Math.max(2, 2.5 / scale)
+        if (it.locked) ctx.setLineDash([6 / scale, 4 / scale])
         ctx.strokeRect(box.x, box.y, box.w, box.h)
-        if (st.workMode === 'free') {
+        if (st.workMode === 'free' && !it.locked) {
           const hs = Math.max(10, 12 / scale)
           ctx.fillStyle = '#ffb547'
           ctx.fillRect(box.x + box.w - hs, box.y + box.h - hs, hs, hs)
@@ -333,6 +376,90 @@
         ctx.stroke()
       }
       ctx.restore()
+    }
+
+    // 约束方向移动轨迹参考线与像素提示
+    if (showOverlay && st.moveGuide) {
+      const mg = st.moveGuide
+      const rad = (mg.angleDeg * Math.PI) / 180
+      const span = Math.hypot(layout.canvasW, layout.canvasH) + 200
+      ctx.save()
+      ctx.strokeStyle = '#ffb547'
+      ctx.lineWidth = Math.max(1, 1.5 / scale)
+      ctx.setLineDash([8 / scale, 5 / scale])
+      ctx.beginPath()
+      ctx.moveTo(mg.x - Math.cos(rad) * span, mg.y - Math.sin(rad) * span)
+      ctx.lineTo(mg.x + Math.cos(rad) * span, mg.y + Math.sin(rad) * span)
+      ctx.stroke()
+      if (mg.text) {
+        const fs = Math.max(11, Math.round(12 / scale))
+        ctx.font = `600 ${fs}px -apple-system, "Microsoft YaHei", sans-serif`
+        const padX = 8 / scale
+        const padY = 4 / scale
+        const tw = ctx.measureText(mg.text).width
+        const bx = Math.max(4, Math.min(layout.canvasW - tw - padX * 2 - 4, mg.cx - tw / 2 - padX))
+        const by = Math.max(4, mg.cy - fs - padY * 3)
+        ctx.fillStyle = 'rgba(11, 20, 36, 0.88)'
+        ctx.fillRect(bx, by, tw + padX * 2, fs + padY * 2)
+        ctx.fillStyle = '#ffb547'
+        ctx.textBaseline = 'top'
+        ctx.textAlign = 'left'
+        ctx.fillText(mg.text, bx + padX, by + padY)
+      }
+      ctx.restore()
+    }
+
+    // 画布裁切覆盖层
+    if (showOverlay && st.canvasCrop) {
+      drawCropOverlay(ctx, st.canvasCrop.rect, layout.canvasW, layout.canvasH, scale)
+    }
+    ctx.restore()
+  }
+
+  /** 绘制通用裁切遮罩 + 三分线 + 8 个拖拽手柄。 */
+  function drawCropOverlay(ctx, rect, maxW, maxH, scale) {
+    const { x, y, w, h } = rect
+    ctx.save()
+    ctx.fillStyle = 'rgba(7, 12, 22, 0.58)'
+    ctx.fillRect(0, 0, maxW, Math.max(0, y))
+    ctx.fillRect(0, y + h, maxW, Math.max(0, maxH - (y + h)))
+    ctx.fillRect(0, y, Math.max(0, x), h)
+    ctx.fillRect(x + w, y, Math.max(0, maxW - (x + w)), h)
+
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = Math.max(1.5, 2 / scale)
+    ctx.strokeRect(x, y, w, h)
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)'
+    ctx.lineWidth = Math.max(0.8, 1 / scale)
+    ctx.beginPath()
+    ctx.moveTo(x + w / 3, y)
+    ctx.lineTo(x + w / 3, y + h)
+    ctx.moveTo(x + (w * 2) / 3, y)
+    ctx.lineTo(x + (w * 2) / 3, y + h)
+    ctx.moveTo(x, y + h / 3)
+    ctx.lineTo(x + w, y + h / 3)
+    ctx.moveTo(x, y + (h * 2) / 3)
+    ctx.lineTo(x + w, y + (h * 2) / 3)
+    ctx.stroke()
+
+    const hs = Math.max(8, 10 / scale)
+    const pts = [
+      [x, y],
+      [x + w / 2, y],
+      [x + w, y],
+      [x + w, y + h / 2],
+      [x + w, y + h],
+      [x + w / 2, y + h],
+      [x, y + h],
+      [x, y + h / 2],
+    ]
+    ctx.fillStyle = '#ffb547'
+    ctx.strokeStyle = '#0b1424'
+    ctx.lineWidth = Math.max(1, 1.5 / scale)
+    for (const [px, py] of pts) {
+      ctx.fillRect(px - hs / 2, py - hs / 2, hs, hs)
+      ctx.strokeRect(px - hs / 2, py - hs / 2, hs, hs)
     }
     ctx.restore()
   }
@@ -389,37 +516,143 @@
     }
     $('cExportSave').disabled = !st.items.length || st.loading
     $('cExportCopy').disabled = !st.items.length || st.loading
+    $('cCropCanvasBtn').disabled = !st.items.length || st.loading
+    updateFitStatus()
+  }
+
+  function describeFitInfo(info, cw, ch) {
+    if (info.empty) return { ok: true, text: '暂无可见图层' }
+    if (info.hasOverflow) {
+      const parts = []
+      if (info.overflow.top) parts.push(`上 ${info.overflow.top}px`)
+      if (info.overflow.bottom) parts.push(`下 ${info.overflow.bottom}px`)
+      if (info.overflow.left) parts.push(`左 ${info.overflow.left}px`)
+      if (info.overflow.right) parts.push(`右 ${info.overflow.right}px`)
+      return {
+        ok: false,
+        text: `内容超出画布边界（${parts.join('、')}），适应后为 ${info.idealW}×${info.idealH} px`,
+      }
+    }
+    if (info.extraBlank) {
+      return {
+        ok: false,
+        text: `画布存在多余留白（当前 ${cw}×${ch}，适应内容为 ${info.idealW}×${info.idealH} px）`,
+      }
+    }
+    return { ok: true, text: `画布已贴合内容（${cw}×${ch} px）` }
+  }
+
+  function updateFitStatus() {
+    const el = $('cFitStatus')
+    if (!el || st.workMode !== 'free') return
+    const info = C.inspectCanvasFit(st.layout, st.padding, labelHeight())
+    const d = describeFitInfo(info, st.layout.canvasW, st.layout.canvasH)
+    el.textContent = d.text
+    el.classList.toggle('warn', !d.ok)
+  }
+
+  function applyFitToContent({ silent = false } = {}) {
+    if (st.workMode !== 'free') return false
+    const info = C.inspectCanvasFit(st.layout, st.padding, labelHeight())
+    if (info.empty) return false
+    for (const it of st.items) {
+      it.fx = Math.round((it.fx || 0) + info.shiftX)
+      it.fy = Math.round((it.fy || 0) + info.shiftY)
+    }
+    st.freeW = Math.max(1, info.idealW)
+    st.freeH = Math.max(1, info.idealH)
+    pushHistory()
+    syncControls()
+    recomputeAndDraw()
+    if (!silent) cMsg(`画布已适应内容（${st.freeW}×${st.freeH}）`, 'ok')
+    return true
   }
 
   function updateSelBar() {
     const it = st.items.find((x) => x.id === st.selId)
     const bar = $('cSelBar')
-    bar.classList.toggle('hidden', !it)
-    if (!it) return
-    $('cSelName').textContent = `${st.items.indexOf(it) + 1}. ${it.name}`
+    bar.classList.toggle('hidden', !it || Boolean(st.canvasCrop))
+    if (!it || st.canvasCrop) return
+    const idx = st.items.indexOf(it)
+    const isFree = st.workMode === 'free'
+    $('cSelName').textContent = isFree
+      ? `L${idx + 1}. ${it.name}${it.locked ? ' [已锁]' : ''}${it.visible === false ? ' [隐藏]' : ''}`
+      : `${idx + 1}. ${it.name}`
     $('cSelZoom').textContent = `${Math.round((it.zoom || 1) * 100)}%`
-    $('cLayerUp').classList.toggle('hidden', st.workMode !== 'free')
-    $('cLayerDown').classList.toggle('hidden', st.workMode !== 'free')
+    $('cCropImg').classList.toggle('on', C.isCropped(it.crop))
+    $('cSelOpBox').classList.toggle('hidden', !isFree)
+    const opPct = Math.round((it.opacity ?? 1) * 100)
+    $('cSelOpacity').value = String(opPct)
+    $('cSelOpacityVal').textContent = `${opPct}%`
+    $('cLayerTop').classList.toggle('hidden', !isFree)
+    $('cLayerUp').classList.toggle('hidden', !isFree)
+    $('cLayerDown').classList.toggle('hidden', !isFree)
+    $('cLayerBottom').classList.toggle('hidden', !isFree)
+    $('cLayerTop').disabled = idx >= st.items.length - 1
+    $('cLayerUp').disabled = idx >= st.items.length - 1
+    $('cLayerDown').disabled = idx <= 0
+    $('cLayerBottom').disabled = idx <= 0
   }
 
   function renderList() {
     const ul = $('cList')
     ul.innerHTML = ''
-    $('cCount').textContent = `图片顺序（${st.items.length}）`
-    st.items.forEach((it, idx) => {
+    const isFree = st.workMode === 'free'
+    $('cCount').textContent = isFree ? `图层（${st.items.length}）· 顶层在上` : `图片顺序（${st.items.length}）`
+    // 自由模式按图层叠放顺序从顶到底展示（st.items 末尾为最顶层）
+    const ordered = isFree
+      ? st.items.map((it, idx) => ({ it, idx })).reverse()
+      : st.items.map((it, idx) => ({ it, idx }))
+    ordered.forEach(({ it, idx }) => {
       const row = document.createElement('div')
-      row.className = `c-item${it.id === st.selId ? ' on' : ''}`
+      row.className = `c-item${it.id === st.selId ? ' on' : ''}${it.visible === false ? ' is-hidden' : ''}${it.locked ? ' is-locked' : ''}`
       row.draggable = true
       row.dataset.id = it.id
+      if (isFree) {
+        const tag = document.createElement('span')
+        tag.className = 'c-ltag'
+        tag.textContent = idx === st.items.length - 1 ? '顶' : idx === 0 ? '底' : `L${idx + 1}`
+        row.append(tag)
+      }
       const img = document.createElement('img')
       img.src = it.thumbUrl || it.url
       const info = document.createElement('div')
       info.className = 'c-meta'
       const t = document.createElement('b')
-      t.textContent = `${idx + 1}. ${it.name}`
+      t.textContent = isFree ? it.name : `${idx + 1}. ${it.name}`
       const d = document.createElement('small')
-      d.textContent = `${it.w}×${it.h}${it.rot ? ` · ${it.rot}°` : ''}`
+      const eff = C.effectiveSize(it.w, it.h, it.rot, it.crop)
+      d.textContent = `${eff.w}×${eff.h}${C.isCropped(it.crop) ? ' · 已裁切' : ''}${it.rot ? ` · ${it.rot}°` : ''}`
       info.append(t, d)
+      const acts = document.createElement('div')
+      acts.className = 'c-acts'
+      if (isFree) {
+        const vis = document.createElement('button')
+        vis.type = 'button'
+        vis.className = `sec small${it.visible === false ? ' on' : ''}`
+        vis.textContent = it.visible === false ? '◌' : '👁'
+        vis.title = it.visible === false ? '显示图层' : '隐藏图层'
+        vis.onclick = (e) => {
+          e.stopPropagation()
+          it.visible = it.visible === false
+          pushHistory()
+          renderList()
+          recomputeAndDraw()
+        }
+        const lck = document.createElement('button')
+        lck.type = 'button'
+        lck.className = `sec small${it.locked ? ' on' : ''}`
+        lck.textContent = it.locked ? '🔒' : '🔓'
+        lck.title = it.locked ? '解锁图层' : '锁定图层（防止平移上层图时误碰）'
+        lck.onclick = (e) => {
+          e.stopPropagation()
+          it.locked = !it.locked
+          pushHistory()
+          renderList()
+          recomputeAndDraw()
+        }
+        acts.append(vis, lck)
+      }
       const del = document.createElement('button')
       del.type = 'button'
       del.className = 'sec small'
@@ -429,7 +662,8 @@
         e.stopPropagation()
         removeItem(it.id)
       }
-      row.append(img, info, del)
+      acts.append(del)
+      row.append(img, info, acts)
       row.onclick = () => {
         st.selId = it.id
         renderList()
@@ -507,6 +741,13 @@
     $('cLastRow').value = st.lastRow
     $('cFreeW').value = st.freeW
     $('cFreeH').value = st.freeH
+    document.querySelectorAll('#cMoveModes button').forEach((b) => b.classList.toggle('on', b.dataset.move === st.moveMode))
+    $('cAngleBox')?.classList.toggle('hidden', st.moveMode !== 'angle')
+    if ($('cMoveAngle')) $('cMoveAngle').value = String(st.moveAngle)
+    document.querySelectorAll('#cAnglePresets button').forEach((b) => b.classList.toggle('on', Number(b.dataset.ang) === Number(st.moveAngle)))
+    $('cCheckFitOnSave').checked = st.checkFitOnSave
+    $('cCanvasCropBar')?.classList.toggle('hidden', !st.canvasCrop)
+    $('cCropCanvasBtn')?.classList.toggle('on', Boolean(st.canvasCrop))
     $('cPad').value = st.padding
     $('cPadVal').textContent = `${st.padding}px`
     $('cGap').value = st.gap
@@ -532,9 +773,129 @@
     }
   }
 
+  /** 命中裁切框手柄或内部区域：返回 'nw'|'n'|'ne'|'e'|'se'|'s'|'sw'|'w'|'move'|'new'。 */
+  function hitCropHandle(pt, rect, tol) {
+    const { x, y, w, h } = rect
+    const handles = [
+      ['nw', x, y],
+      ['n', x + w / 2, y],
+      ['ne', x + w, y],
+      ['e', x + w, y + h / 2],
+      ['se', x + w, y + h],
+      ['s', x + w / 2, y + h],
+      ['sw', x, y + h],
+      ['w', x, y + h / 2],
+    ]
+    for (const [name, hx, hy] of handles) {
+      if (Math.abs(pt.x - hx) <= tol && Math.abs(pt.y - hy) <= tol) return name
+    }
+    if (pt.x >= x && pt.x <= x + w && pt.y >= y && pt.y <= y + h) return 'move'
+    return 'new'
+  }
+
+  /** 根据手柄拖拽计算新的裁切矩形。 */
+  function dragCropRect(drag, pt, maxW, maxH, minSize, aspect) {
+    const { mode, orig, startPt } = drag
+    const dx = pt.x - startPt.x
+    const dy = pt.y - startPt.y
+    if (mode === 'move') {
+      return C.clampCropRect({ x: orig.x + dx, y: orig.y + dy, w: orig.w, h: orig.h }, maxW, maxH, minSize, 0)
+    }
+    if (mode === 'new') {
+      const x1 = Math.max(0, Math.min(maxW, startPt.x))
+      const y1 = Math.max(0, Math.min(maxH, startPt.y))
+      const x2 = Math.max(0, Math.min(maxW, pt.x))
+      const y2 = Math.max(0, Math.min(maxH, pt.y))
+      let w = Math.max(minSize, Math.abs(x2 - x1))
+      let h = Math.max(minSize, Math.abs(y2 - y1))
+      if (aspect > 0) {
+        if (w / h > aspect) w = h * aspect
+        else h = w / aspect
+      }
+      const x = x2 >= x1 ? x1 : x1 - w
+      const y = y2 >= y1 ? y1 : y1 - h
+      return C.clampCropRect({ x, y, w, h }, maxW, maxH, minSize, aspect)
+    }
+    let left = orig.x
+    let top = orig.y
+    let right = orig.x + orig.w
+    let bottom = orig.y + orig.h
+    if (mode.includes('w')) left = Math.min(right - minSize, Math.max(0, orig.x + dx))
+    if (mode.includes('e')) right = Math.max(left + minSize, Math.min(maxW, orig.x + orig.w + dx))
+    if (mode.includes('n')) top = Math.min(bottom - minSize, Math.max(0, orig.y + dy))
+    if (mode.includes('s')) bottom = Math.max(top + minSize, Math.min(maxH, orig.y + orig.h + dy))
+    let w = Math.max(minSize, right - left)
+    let h = Math.max(minSize, bottom - top)
+    if (aspect > 0) {
+      if (mode === 'n' || mode === 's') w = h * aspect
+      else if (mode === 'e' || mode === 'w') h = w / aspect
+      else if (w / h > aspect) h = w / aspect
+      else w = h * aspect
+      if (mode.includes('w')) left = right - w
+      if (mode.includes('n')) top = bottom - h
+    }
+    return C.clampCropRect({ x: left, y: top, w, h }, maxW, maxH, minSize, aspect)
+  }
+
+  function updateCanvasCropInfo() {
+    if (!st.canvasCrop) return
+    const r = st.canvasCrop.rect
+    $('cCanvasCropInfo').textContent = `${r.w} × ${r.h} px（起点 ${r.x}, ${r.y}）`
+    document.querySelectorAll('#cCanvasCropRatios button').forEach((b) => b.classList.toggle('on', b.dataset.ratio === st.canvasCrop.ratio))
+  }
+
+  function startCanvasCrop() {
+    if (!st.items.length) return
+    if (st.workMode !== 'free') {
+      initFreeFromAuto()
+      st.workMode = 'free'
+      st.layout = computeCurrentLayout()
+    }
+    const cw = st.layout.canvasW
+    const ch = st.layout.canvasH
+    st.canvasCrop = {
+      rect: { x: 0, y: 0, w: cw, h: ch },
+      ratio: 'free',
+      aspect: 0,
+      drag: null,
+    }
+    syncControls()
+    updateCanvasCropInfo()
+    renderList()
+    recomputeAndDraw()
+    cMsg('拖动裁切框的边角调整画布范围，按 Enter 应用、Esc 取消')
+  }
+
+  function cancelCanvasCrop() {
+    if (!st.canvasCrop) return
+    st.canvasCrop = null
+    syncControls()
+    recomputeAndDraw()
+  }
+
+  function applyCanvasCrop() {
+    if (!st.canvasCrop) return
+    const r = st.canvasCrop.rect
+    for (const it of st.items) {
+      it.fx = Math.round((it.fx || 0) - r.x)
+      it.fy = Math.round((it.fy || 0) - r.y)
+    }
+    st.freeW = Math.max(20, r.w)
+    st.freeH = Math.max(20, r.h)
+    st.canvasCrop = null
+    pushHistory()
+    syncControls()
+    renderList()
+    recomputeAndDraw()
+    cMsg(`已裁切画布为 ${st.freeW}×${st.freeH} px`, 'ok')
+  }
+
   function hitBox(pt) {
+    const byId = new Map(st.items.map((x) => [x.id, x]))
     for (let i = st.layout.boxes.length - 1; i >= 0; i--) {
       const b = st.layout.boxes[i]
+      const it = byId.get(b.id)
+      if (!it || it.visible === false || it.locked) continue
       if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) return b
     }
     return null
@@ -543,6 +904,13 @@
   function onPointerDown(e) {
     if (e.button !== 0) return
     const pt = canvasPoint(e)
+    if (st.canvasCrop) {
+      const tol = Math.max(10, 12 / (st.viewScale || 1))
+      const mode = hitCropHandle(pt, st.canvasCrop.rect, tol)
+      st.canvasCrop.drag = { mode, orig: { ...st.canvasCrop.rect }, startPt: pt }
+      $('cCanvas').setPointerCapture?.(e.pointerId)
+      return
+    }
     const box = hitBox(pt)
     if (!box) {
       st.selId = null
@@ -572,8 +940,14 @@
   }
 
   function onPointerMove(e) {
-    if (!st.drag) return
     const pt = canvasPoint(e)
+    if (st.canvasCrop?.drag) {
+      st.canvasCrop.rect = dragCropRect(st.canvasCrop.drag, pt, st.layout.canvasW, st.layout.canvasH, 24, st.canvasCrop.aspect)
+      updateCanvasCropInfo()
+      recomputeAndDraw()
+      return
+    }
+    if (!st.drag) return
     const dx = pt.x - st.drag.startPt.x
     const dy = pt.y - st.drag.startPt.y
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) st.drag.moved = true
@@ -581,17 +955,60 @@
     if (!it) return
 
     if (st.drag.kind === 'move') {
+      let effMode = e.altKey ? 'free' : st.moveMode
+      let effAngle = st.moveAngle
+      let cdx = dx
+      let cdy = dy
+      if (effMode === 'free' && e.shiftKey) {
+        const s45 = C.snapAngle45(dx, dy)
+        cdx = s45.dx
+        cdy = s45.dy
+        effMode = 'angle'
+        effAngle = s45.angleDeg
+      } else if (effMode !== 'free') {
+        const c = C.constrainMove(dx, dy, effMode, effAngle)
+        cdx = c.dx
+        cdy = c.dy
+        if (effMode === 'horizontal') effAngle = 0
+        else if (effMode === 'vertical') effAngle = 90
+      }
+
       const others = st.layout.boxes.filter((b) => b.id !== it.id)
-      const snapped = C.snapBox(
-        { id: it.id, x: st.drag.origX + dx, y: st.drag.origY + dy, w: st.drag.origW, h: st.drag.origH },
-        others,
-        st.freeW,
-        st.freeH,
-        Math.max(8, 10 / (st.viewScale || 1)),
-      )
-      it.fx = snapped.x
-      it.fy = snapped.y
-      st.guides = snapped.guides
+      const cand = { id: it.id, x: st.drag.origX + cdx, y: st.drag.origY + cdy, w: st.drag.origW, h: st.drag.origH }
+      if (effMode === 'angle') {
+        it.fx = Math.round(cand.x)
+        it.fy = Math.round(cand.y)
+        st.guides = []
+      } else {
+        const snapped = C.snapBox(cand, others, st.freeW, st.freeH, Math.max(8, 10 / (st.viewScale || 1)), {
+          allowX: effMode === 'free' || effMode === 'horizontal',
+          allowY: effMode === 'free' || effMode === 'vertical',
+        })
+        it.fx = snapped.x
+        it.fy = snapped.y
+        st.guides = snapped.guides
+      }
+
+      const movedX = it.fx - st.drag.origX
+      const movedY = it.fy - st.drag.origY
+      if (effMode !== 'free') {
+        const label =
+          effMode === 'horizontal'
+            ? `水平 ${movedX >= 0 ? '+' : ''}${movedX}px`
+            : effMode === 'vertical'
+              ? `垂直 ${movedY >= 0 ? '+' : ''}${movedY}px`
+              : `${effAngle}° · ${Math.round(Math.hypot(movedX, movedY))}px`
+        st.moveGuide = {
+          x: st.drag.origX + st.drag.origW / 2,
+          y: st.drag.origY + st.drag.origH / 2,
+          cx: it.fx + st.drag.origW / 2,
+          cy: it.fy,
+          angleDeg: effAngle,
+          text: label,
+        }
+      } else {
+        st.moveGuide = null
+      }
       recomputeAndDraw()
     } else if (st.drag.kind === 'resize') {
       const ratio = st.drag.origW / Math.max(1, st.drag.origH)
@@ -604,10 +1021,15 @@
   }
 
   function onPointerUp(e) {
+    if (st.canvasCrop?.drag) {
+      st.canvasCrop.drag = null
+      return
+    }
     if (!st.drag) return
     const d = st.drag
     st.drag = null
     st.guides = []
+    st.moveGuide = null
     if (d.kind === 'swap' && d.moved) {
       const pt = canvasPoint(e)
       const target = hitBox(pt)
@@ -624,6 +1046,83 @@
       pushHistory()
     }
     recomputeAndDraw()
+  }
+
+  // ---------- 单图非破坏性裁切弹窗 ----------
+
+  function imgCropPoint(e) {
+    const cv = $('cImgCropCanvas')
+    const r = cv.getBoundingClientRect()
+    const s = st.imgCrop?.viewScale || 1
+    return { x: (e.clientX - r.left) / s, y: (e.clientY - r.top) / s }
+  }
+
+  function renderImgCrop() {
+    if (!st.imgCrop) return
+    const it = st.items.find((x) => x.id === st.imgCrop.id)
+    if (!it?.bmp) return
+    const stage = $('cImgCropStage')
+    const cv = $('cImgCropCanvas')
+    const availW = Math.max(240, stage.clientWidth - 20)
+    const availH = Math.max(200, stage.clientHeight - 20)
+    const s = Math.min(1, availW / it.w, availH / it.h)
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    st.imgCrop.viewScale = s
+    const cssW = Math.max(1, Math.round(it.w * s))
+    const cssH = Math.max(1, Math.round(it.h * s))
+    cv.style.width = `${cssW}px`
+    cv.style.height = `${cssH}px`
+    cv.width = Math.max(1, Math.round(cssW * dpr))
+    cv.height = Math.max(1, Math.round(cssH * dpr))
+    const ctx = cv.getContext('2d')
+    ctx.save()
+    ctx.scale(s * dpr, s * dpr)
+    ctx.drawImage(it.bmp, 0, 0, it.w, it.h)
+    drawCropOverlay(ctx, st.imgCrop.rect, it.w, it.h, s * dpr)
+    ctx.restore()
+    const r = st.imgCrop.rect
+    $('cImgCropInfo').textContent = `${r.w} × ${r.h} px（原图 ${it.w}×${it.h}）`
+    document.querySelectorAll('#cImgCropRatios button').forEach((b) => b.classList.toggle('on', b.dataset.ratio === st.imgCrop.ratio))
+  }
+
+  function openImgCrop() {
+    const it = st.items.find((x) => x.id === st.selId)
+    if (!it?.bmp) return
+    const src = C.croppedSourceRect(it.w, it.h, it.crop)
+    st.imgCrop = {
+      id: it.id,
+      rect: { x: src.sx, y: src.sy, w: src.sw, h: src.sh },
+      ratio: 'free',
+      aspect: 0,
+      viewScale: 1,
+      drag: null,
+    }
+    $('cImgCropModal').classList.remove('hidden')
+    requestAnimationFrame(renderImgCrop)
+  }
+
+  function closeImgCrop() {
+    st.imgCrop = null
+    $('cImgCropModal').classList.add('hidden')
+  }
+
+  function applyImgCrop() {
+    if (!st.imgCrop) return
+    const it = st.items.find((x) => x.id === st.imgCrop.id)
+    if (!it) return closeImgCrop()
+    const r = st.imgCrop.rect
+    const oldEff = C.effectiveSize(it.w, it.h, it.rot, it.crop)
+    it.crop = C.normalizeCrop({ x: r.x / it.w, y: r.y / it.h, w: r.w / it.w, h: r.h / it.h })
+    const newEff = C.effectiveSize(it.w, it.h, it.rot, it.crop)
+    if (st.workMode === 'free' && oldEff.w > 0 && oldEff.h > 0) {
+      it.fw = Math.max(24, Math.round((it.fw || oldEff.w) * (newEff.w / oldEff.w)))
+      it.fh = Math.max(24, Math.round((it.fh || oldEff.h) * (newEff.h / oldEff.h)))
+    }
+    closeImgCrop()
+    pushHistory()
+    renderList()
+    recomputeAndDraw()
+    cMsg(`已裁切图片为 ${r.w}×${r.h} px`, 'ok')
   }
 
   // ---------- 导出（本地保存 / 复制到剪贴板 / 大图分页） ----------
@@ -654,8 +1153,41 @@
     return 'png'
   }
 
+  function askFitModal(title, desc, actionLabel) {
+    return new Promise((resolve) => {
+      st.fitModalResolve = resolve
+      $('cFitModalTitle').textContent = title
+      $('cFitModalDesc').textContent = desc
+      $('cFitModalApply').textContent = `适应内容并${actionLabel}`
+      $('cFitModalKeep').textContent = `按原画布${actionLabel}`
+      $('cFitModal').classList.remove('hidden')
+    })
+  }
+
+  function finishFitModal(choice) {
+    $('cFitModal').classList.add('hidden')
+    const r = st.fitModalResolve
+    st.fitModalResolve = null
+    if (r) r(choice)
+  }
+
+  async function ensureFitBeforeExport(actionLabel) {
+    if (st.workMode !== 'free' || !st.checkFitOnSave) return true
+    const info = C.inspectCanvasFit(st.layout, st.padding, labelHeight())
+    if (!info.needsFit) return true
+    const d = describeFitInfo(info, st.layout.canvasW, st.layout.canvasH)
+    const title = info.hasOverflow ? '检测到图层超出画布' : '检测到画布有多余留白'
+    const desc = `${d.text}。\n\n是否先让画布自动适应内容（保留 ${st.padding}px 外边距）再${actionLabel}？`
+    const choice = await askFitModal(title, desc, actionLabel)
+    if (choice === 'cancel') return false
+    if (choice === 'fit') applyFitToContent({ silent: true })
+    return true
+  }
+
   async function exportSave() {
     if (!st.items.length) return
+    if (st.canvasCrop) applyCanvasCrop()
+    if (!(await ensureFitBeforeExport('保存'))) return
     const layout = st.layout
     const lim = C.checkLimits(layout.canvasW, layout.canvasH)
     const baseName = (typeof ccNaming !== 'undefined' ? ccNaming.cleanName(st.title, 48) : '') || 'clearclip-collage'
@@ -685,6 +1217,8 @@
 
   async function exportCopy() {
     if (!st.items.length) return
+    if (st.canvasCrop) applyCanvasCrop()
+    if (!(await ensureFitBeforeExport('复制'))) return
     const layout = st.layout
     const lim = C.checkLimits(layout.canvasW, layout.canvasH)
     const k = lim.ok ? 1 : lim.scale
@@ -740,6 +1274,10 @@
           fy: 0,
           fw: 200,
           fh: 200,
+          visible: true,
+          locked: false,
+          opacity: 1,
+          crop: { x: 0, y: 0, w: 1, h: 1 },
         })
         added++
       } catch { /* skip unreadable */ }
@@ -812,6 +1350,10 @@
             fy: 0,
             fw: 200,
             fh: 200,
+            visible: true,
+            locked: false,
+            opacity: 1,
+            crop: { x: 0, y: 0, w: 1, h: 1 },
           }
           okCount++
         } catch {
@@ -841,6 +1383,9 @@
 
   function closeCollage() {
     st.open = false
+    st.canvasCrop = null
+    closeImgCrop()
+    if (st.fitModalResolve) finishFitModal('cancel')
     $('collage').classList.add('hidden')
     document.body.classList.remove('noscroll')
     releaseItems()
@@ -858,10 +1403,12 @@
       b.onclick = () => {
         const next = b.dataset.work
         if (next === st.workMode) return
+        st.canvasCrop = null
         if (next === 'free') initFreeFromAuto()
         st.workMode = next
         pushHistory()
         syncControls()
+        renderList()
         recomputeAndDraw()
       }
     })
@@ -944,7 +1491,121 @@
     })
     $('cFreeW').oninput = () => ((st.freeW = Math.max(200, Number($('cFreeW').value) || 1440)), recomputeAndDraw())
     $('cFreeH').oninput = () => ((st.freeH = Math.max(200, Number($('cFreeH').value) || 1440)), recomputeAndDraw())
-    $('cFreeReset').onclick = () => (initFreeFromAuto(), pushHistory(), syncControls(), recomputeAndDraw())
+    $('cFitContent').onclick = () => applyFitToContent()
+    $('cFreeCropCanvas').onclick = () => (st.canvasCrop ? cancelCanvasCrop() : startCanvasCrop())
+    $('cCropCanvasBtn').onclick = () => (st.canvasCrop ? cancelCanvasCrop() : startCanvasCrop())
+    $('cFreeReset').onclick = () => (initFreeFromAuto(), pushHistory(), syncControls(), renderList(), recomputeAndDraw())
+
+    // 移动方向约束（自由 / 上下 / 左右 / 自定义角度）
+    document.querySelectorAll('#cMoveModes button').forEach((b) => {
+      b.onclick = () => {
+        st.moveMode = b.dataset.move || 'free'
+        syncControls()
+      }
+    })
+    $('cMoveAngle').oninput = () => {
+      const v = Number($('cMoveAngle').value)
+      if (Number.isFinite(v)) {
+        st.moveAngle = Math.max(-180, Math.min(180, v))
+        document.querySelectorAll('#cAnglePresets button').forEach((b) => b.classList.toggle('on', Number(b.dataset.ang) === st.moveAngle))
+      }
+    }
+    document.querySelectorAll('#cAnglePresets button').forEach((b) => {
+      b.onclick = () => {
+        st.moveAngle = Number(b.dataset.ang) || 0
+        syncControls()
+      }
+    })
+
+    // 画布裁切条按钮
+    $('cCanvasCropCancel').onclick = cancelCanvasCrop
+    $('cCanvasCropApply').onclick = applyCanvasCrop
+    $('cCanvasCropFit').onclick = () => {
+      if (!st.canvasCrop) return
+      const b = C.contentBounds(st.layout.boxes, labelHeight())
+      if (!b) return
+      const pad = st.padding
+      st.canvasCrop.rect = C.clampCropRect(
+        { x: b.minX - pad, y: b.minY - pad, w: b.width + pad * 2, h: b.height + pad * 2 },
+        st.layout.canvasW,
+        st.layout.canvasH,
+        24,
+        st.canvasCrop.aspect,
+      )
+      updateCanvasCropInfo()
+      recomputeAndDraw()
+    }
+    document.querySelectorAll('#cCanvasCropRatios button').forEach((b) => {
+      b.onclick = () => {
+        if (!st.canvasCrop) return
+        const ratio = b.dataset.ratio || 'free'
+        const aspect = ratio === 'free' ? 0 : C.parseRatio(ratio)
+        st.canvasCrop.ratio = ratio
+        st.canvasCrop.aspect = aspect
+        if (aspect > 0) {
+          st.canvasCrop.rect = C.clampCropRect(st.canvasCrop.rect, st.layout.canvasW, st.layout.canvasH, 24, aspect)
+        }
+        updateCanvasCropInfo()
+        recomputeAndDraw()
+      }
+    })
+
+    // 保存适应内容检查
+    $('cCheckFitOnSave').onchange = () => ((st.checkFitOnSave = $('cCheckFitOnSave').checked), savePrefs())
+    $('cFitModalCancel').onclick = () => finishFitModal('cancel')
+    $('cFitModalKeep').onclick = () => finishFitModal('keep')
+    $('cFitModalApply').onclick = () => finishFitModal('fit')
+
+    // 单图裁切弹窗事件
+    $('cCropImg').onclick = openImgCrop
+    $('cImgCropCancel').onclick = closeImgCrop
+    $('cImgCropApply').onclick = applyImgCrop
+    $('cImgCropReset').onclick = () => {
+      if (!st.imgCrop) return
+      const it = st.items.find((x) => x.id === st.imgCrop.id)
+      if (!it) return
+      st.imgCrop.rect = { x: 0, y: 0, w: it.w, h: it.h }
+      st.imgCrop.ratio = 'free'
+      st.imgCrop.aspect = 0
+      renderImgCrop()
+    }
+    document.querySelectorAll('#cImgCropRatios button').forEach((b) => {
+      b.onclick = () => {
+        if (!st.imgCrop) return
+        const it = st.items.find((x) => x.id === st.imgCrop.id)
+        if (!it) return
+        const ratio = b.dataset.ratio || 'free'
+        const aspect = ratio === 'free' ? 0 : ratio === 'orig' ? it.w / Math.max(1, it.h) : C.parseRatio(ratio)
+        st.imgCrop.ratio = ratio
+        st.imgCrop.aspect = aspect
+        if (aspect > 0) {
+          st.imgCrop.rect = C.clampCropRect(st.imgCrop.rect, it.w, it.h, 20, aspect)
+        }
+        renderImgCrop()
+      }
+    })
+    const icv = $('cImgCropCanvas')
+    icv.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !st.imgCrop) return
+      const pt = imgCropPoint(e)
+      const tol = Math.max(10, 12 / (st.imgCrop.viewScale || 1))
+      const mode = hitCropHandle(pt, st.imgCrop.rect, tol)
+      st.imgCrop.drag = { mode, orig: { ...st.imgCrop.rect }, startPt: pt }
+      icv.setPointerCapture?.(e.pointerId)
+    })
+    icv.addEventListener('pointermove', (e) => {
+      if (!st.imgCrop?.drag) return
+      const it = st.items.find((x) => x.id === st.imgCrop.id)
+      if (!it) return
+      const pt = imgCropPoint(e)
+      st.imgCrop.rect = dragCropRect(st.imgCrop.drag, pt, it.w, it.h, 20, st.imgCrop.aspect)
+      renderImgCrop()
+    })
+    const endImgCropDrag = () => {
+      if (st.imgCrop) st.imgCrop.drag = null
+    }
+    icv.addEventListener('pointerup', endImgCropDrag)
+    icv.addEventListener('pointercancel', endImgCropDrag)
 
     $('cPad').oninput = () => ((st.padding = Number($('cPad').value) || 0), ($('cPadVal').textContent = `${st.padding}px`), savePrefs(), recomputeAndDraw())
     $('cGap').oninput = () => ((st.gap = Number($('cGap').value) || 0), ($('cGapVal').textContent = `${st.gap}px`), savePrefs(), recomputeAndDraw())
@@ -980,14 +1641,35 @@
     $('cFlipX').onclick = () => editSel((it) => (it.flipX = !it.flipX))
     $('cZoomIn').onclick = () => editSel((it) => (it.zoom = Math.min(4, Math.round(((it.zoom || 1) + 0.15) * 100) / 100)))
     $('cZoomOut').onclick = () => editSel((it) => (it.zoom = Math.max(1, Math.round(((it.zoom || 1) - 0.15) * 100) / 100)))
-    $('cLayerUp').onclick = () => editSel((it) => {
-      const i = st.items.indexOf(it)
-      if (i >= 0 && i < st.items.length - 1) [st.items[i], st.items[i + 1]] = [st.items[i + 1], st.items[i]]
-    })
-    $('cLayerDown').onclick = () => editSel((it) => {
-      const i = st.items.indexOf(it)
-      if (i > 0) [st.items[i], st.items[i - 1]] = [st.items[i - 1], st.items[i]]
-    })
+    $('cSelOpacity').oninput = () => {
+      const it = st.items.find((x) => x.id === st.selId)
+      if (!it) return
+      const pct = Math.max(10, Math.min(100, Number($('cSelOpacity').value) || 100))
+      it.opacity = pct / 100
+      $('cSelOpacityVal').textContent = `${pct}%`
+      recomputeAndDraw()
+    }
+    $('cSelOpacity').onchange = () => pushHistory()
+    const moveLayer = (dir) =>
+      editSel((it) => {
+        const i = st.items.indexOf(it)
+        if (i < 0) return
+        if (dir === 'top' && i < st.items.length - 1) {
+          st.items.splice(i, 1)
+          st.items.push(it)
+        } else if (dir === 'bottom' && i > 0) {
+          st.items.splice(i, 1)
+          st.items.unshift(it)
+        } else if (dir === 'up' && i < st.items.length - 1) {
+          ;[st.items[i], st.items[i + 1]] = [st.items[i + 1], st.items[i]]
+        } else if (dir === 'down' && i > 0) {
+          ;[st.items[i], st.items[i - 1]] = [st.items[i - 1], st.items[i]]
+        }
+      })
+    $('cLayerTop').onclick = () => moveLayer('top')
+    $('cLayerUp').onclick = () => moveLayer('up')
+    $('cLayerDown').onclick = () => moveLayer('down')
+    $('cLayerBottom').onclick = () => moveLayer('bottom')
     $('cSelDel').onclick = () => st.selId && removeItem(st.selId)
 
     const cv = $('cCanvas')
@@ -995,12 +1677,55 @@
     cv.addEventListener('pointermove', onPointerMove)
     cv.addEventListener('pointerup', onPointerUp)
     cv.addEventListener('pointercancel', onPointerUp)
-    window.addEventListener('resize', () => st.open && recomputeAndDraw())
+    window.addEventListener('resize', () => {
+      if (!st.open) return
+      recomputeAndDraw()
+      if (st.imgCrop) renderImgCrop()
+    })
     document.addEventListener('keydown', (e) => {
       if (!st.open) return
-      if (e.key === 'Escape') (e.preventDefault(), closeCollage())
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) (e.preventDefault(), undo())
-      else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) (e.preventDefault(), redo())
+      const tag = e.target?.tagName
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        if (st.fitModalResolve) finishFitModal('cancel')
+        else if (st.imgCrop) closeImgCrop()
+        else if (st.canvasCrop) cancelCanvasCrop()
+        else closeCollage()
+        return
+      }
+      if (e.key === 'Enter' && !inInput) {
+        if (st.imgCrop) return void (e.preventDefault(), applyImgCrop())
+        if (st.canvasCrop) return void (e.preventDefault(), applyCanvasCrop())
+      }
+      if (inInput) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) return void (e.preventDefault(), undo())
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) return void (e.preventDefault(), redo())
+      if (st.workMode === 'free' && !st.canvasCrop && !st.imgCrop && st.selId) {
+        if (e.key === '[') return void (e.preventDefault(), moveLayer(e.shiftKey ? 'bottom' : 'down'))
+        if (e.key === ']') return void (e.preventDefault(), moveLayer(e.shiftKey ? 'top' : 'up'))
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          const it = st.items.find((x) => x.id === st.selId)
+          if (!it || it.locked || it.visible === false) return
+          e.preventDefault()
+          const step = e.shiftKey ? 10 : 1
+          let dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+          let dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+          if (st.moveMode === 'horizontal') dy = 0
+          else if (st.moveMode === 'vertical') dx = 0
+          else if (st.moveMode === 'angle') {
+            const sign = dx !== 0 ? Math.sign(dx) : Math.sign(dy)
+            const rad = (st.moveAngle * Math.PI) / 180
+            dx = Math.round(Math.cos(rad) * step * sign)
+            dy = Math.round(Math.sin(rad) * step * sign)
+          }
+          if (dx === 0 && dy === 0) return
+          it.fx = Math.round((it.fx || 0) + dx)
+          it.fy = Math.round((it.fy || 0) + dy)
+          pushHistory()
+          recomputeAndDraw()
+        }
+      }
     })
   }
 

@@ -76,6 +76,7 @@
       </div>
       <span id="cMsg" class="mute"></span>
       <span class="grow"></span>
+      <button id="cCropCanvasBtn" type="button" class="sec small" title="框选裁切整个画布区域">✂ 裁切画布</button>
       <button id="cUndo" type="button" class="sec small" title="撤销（Ctrl+Z）">撤销</button>
       <button id="cRedo" type="button" class="sec small" title="重做（Ctrl+Y）">重做</button>
       <button id="cClose" type="button" class="sec small" aria-label="关闭">✕ 关闭</button>
@@ -105,17 +106,41 @@
             </div>
           </div>
         </div>
+        <div id="cCanvasCropBar" class="c-cropbar hidden">
+          <b>裁切画布</b>
+          <span id="cCanvasCropInfo" class="mute"></span>
+          <div id="cCanvasCropRatios" class="chips">
+            <button type="button" data-ratio="free" class="on">自由</button>
+            <button type="button" data-ratio="1:1">1:1</button>
+            <button type="button" data-ratio="4:3">4:3</button>
+            <button type="button" data-ratio="16:9">16:9</button>
+            <button type="button" data-ratio="3:4">3:4</button>
+            <button type="button" data-ratio="9:16">9:16</button>
+          </div>
+          <span class="grow"></span>
+          <button id="cCanvasCropFit" type="button" class="sec small">贴合内容</button>
+          <button id="cCanvasCropCancel" type="button" class="sec small">取消</button>
+          <button id="cCanvasCropApply" type="button" class="small">✓ 应用裁切</button>
+        </div>
         <div id="cSelBar" class="hidden">
           <span id="cSelName" class="mute"></span>
           <span class="grow"></span>
+          <button id="cCropImg" type="button" class="sec small" title="裁切当前选中的图片">✂ 裁切</button>
           <button id="cRotL" type="button" class="sec small" title="逆时针旋转 90°">↺ 左转</button>
           <button id="cRotR" type="button" class="sec small" title="顺时针旋转 90°">↻ 右转</button>
           <button id="cFlipX" type="button" class="sec small" title="水平翻转">⇄ 翻转</button>
           <button id="cZoomOut" type="button" class="sec small" title="缩小">−</button>
           <span id="cSelZoom" class="mute">100%</span>
           <button id="cZoomIn" type="button" class="sec small" title="放大">+</button>
-          <button id="cLayerDown" type="button" class="sec small hidden" title="下移一层">下移</button>
-          <button id="cLayerUp" type="button" class="sec small hidden" title="上移一层">上移</button>
+          <label id="cSelOpBox" class="c-opbox hidden" title="调整图层不透明度（平移对齐时可临时调半透明）">
+            <span class="mute">透明</span>
+            <input id="cSelOpacity" type="range" min="10" max="100" value="100" />
+            <span id="cSelOpacityVal" class="mute">100%</span>
+          </label>
+          <button id="cLayerBottom" type="button" class="sec small hidden" title="置于底层（Shift+[）">置底</button>
+          <button id="cLayerDown" type="button" class="sec small hidden" title="下移一层（[）">下移</button>
+          <button id="cLayerUp" type="button" class="sec small hidden" title="上移一层（]）">上移</button>
+          <button id="cLayerTop" type="button" class="sec small hidden" title="置于顶层（Shift+]）">置顶</button>
           <button id="cSelDel" type="button" class="sec small">移除</button>
         </div>
       </main>
@@ -182,8 +207,30 @@
             <label>宽 <input id="cFreeW" type="number" min="200" max="8000" value="1440" /></label>
             <label>高 <input id="cFreeH" type="number" min="200" max="8000" value="1440" /></label>
           </div>
-          <button id="cFreeReset" type="button" class="sec small">按当前自动排版重新排布</button>
-          <p class="mute" style="margin:6px 0 0">提示：拖动图片可磁吸对齐，拖动选中框右下角方块可等比缩放。</p>
+          <div class="c-row2">
+            <button id="cFitContent" type="button" class="sec small" title="按当前所有可见图层边界自动调整画布大小">适应内容</button>
+            <button id="cFreeCropCanvas" type="button" class="sec small" title="在画布上框选要保留的区域">✂ 裁切画布</button>
+          </div>
+          <div id="cFitStatus" class="c-fit-status mute"></div>
+          <button id="cFreeReset" type="button" class="sec small" style="margin-top:6px">按当前自动排版重新排布</button>
+
+          <div class="c-sec">移动方向约束</div>
+          <div id="cMoveModes" class="c-modes c-modes-4">
+            <button type="button" data-move="free" class="on" title="自由拖动（按住 Shift 临时锁 45°）">自由</button>
+            <button type="button" data-move="vertical" title="保持垂直上下平移（遮挡上下图）">上下 ↕</button>
+            <button type="button" data-move="horizontal" title="保持水平左右平移（遮挡左右图）">左右 ↔</button>
+            <button type="button" data-move="angle" title="沿自定义角度直线移动">角度 ∠</button>
+          </div>
+          <div id="cAngleBox" class="c-form hidden" style="margin-top:6px">
+            <label>移动角度 (°) <input id="cMoveAngle" type="number" min="-180" max="180" step="1" value="45" /></label>
+            <div id="cAnglePresets" class="chips">
+              <button type="button" data-ang="30">30°</button>
+              <button type="button" data-ang="45">45°</button>
+              <button type="button" data-ang="60">60°</button>
+              <button type="button" data-ang="-45">-45°</button>
+            </div>
+          </div>
+          <p class="mute" style="margin:6px 0 0">提示：左侧可拖图层改遮挡顺序、锁底层防误碰；方向键 1px 微调（Shift 10px）；拖动按住 Alt 可临时自由移动。</p>
         </div>
 
         <div class="c-sec">外观样式</div>
@@ -212,12 +259,52 @@
           </div>
           <label>格式 <select id="cFormat"><option value="image/png">PNG（无损/支持透明）</option><option value="image/jpeg">JPEG（体积小）</option><option value="image/webp">WebP（高压缩）</option></select></label>
           <label id="cQualBox" class="c-rng hidden">画质 <span id="cQualVal">92%</span><input id="cQual" type="range" min="50" max="100" value="92" /></label>
+          <label class="row"><input id="cCheckFitOnSave" type="checkbox" checked /> 保存时检查画布适应内容</label>
           <div class="c-export-btns">
             <button id="cExportSave" type="button">保存本地</button>
             <button id="cExportCopy" type="button" class="sec">复制图片</button>
           </div>
         </div>
       </aside>
+    </div>
+
+    <div id="cImgCropModal" class="c-modal hidden" role="dialog" aria-label="裁切图片">
+      <div class="c-modal-card c-modal-wide">
+        <div class="c-modal-hd">
+          <b>裁切图片</b>
+          <span id="cImgCropInfo" class="mute"></span>
+          <span class="grow"></span>
+          <div id="cImgCropRatios" class="chips">
+            <button type="button" data-ratio="free" class="on">自由</button>
+            <button type="button" data-ratio="orig">原比例</button>
+            <button type="button" data-ratio="1:1">1:1</button>
+            <button type="button" data-ratio="4:3">4:3</button>
+            <button type="button" data-ratio="16:9">16:9</button>
+            <button type="button" data-ratio="3:4">3:4</button>
+            <button type="button" data-ratio="9:16">9:16</button>
+          </div>
+        </div>
+        <div id="cImgCropStage"><canvas id="cImgCropCanvas"></canvas></div>
+        <div class="c-modal-ft">
+          <button id="cImgCropReset" type="button" class="sec small">还原整图</button>
+          <span class="grow"></span>
+          <button id="cImgCropCancel" type="button" class="sec small">取消</button>
+          <button id="cImgCropApply" type="button" class="small">✓ 应用裁切</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="cFitModal" class="c-modal hidden" role="dialog" aria-label="画布适应内容检查">
+      <div class="c-modal-card">
+        <div class="c-modal-hd"><b id="cFitModalTitle">画布未贴合内容</b></div>
+        <p id="cFitModalDesc" class="c-modal-desc"></p>
+        <div class="c-modal-ft">
+          <button id="cFitModalCancel" type="button" class="sec small">取消</button>
+          <span class="grow"></span>
+          <button id="cFitModalKeep" type="button" class="sec small">按原画布保存</button>
+          <button id="cFitModalApply" type="button" class="small">适应内容并保存</button>
+        </div>
+      </div>
     </div>
   </div>
 
