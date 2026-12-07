@@ -1002,13 +1002,17 @@ fn register_url_protocol() {
             let exe = exe.to_string_lossy().to_string();
             let cmd_val = format!("\"{exe}\" \"%1\"");
             let base = r"HKCU\Software\Classes\clearclip";
-            let run = |args: &[&str]| {
-                let _ = std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output();
+            let reg_exe = std::env::var("SystemRoot").map_or_else(|_| "reg".to_string(), |r| format!(r"{r}\System32\reg.exe"));
+            let run = |args: &[&str]| match std::process::Command::new(&reg_exe).args(args).creation_flags(CREATE_NO_WINDOW).output() {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => log::warn!("注册 clearclip:// 协议失败：{}", String::from_utf8_lossy(&o.stderr).trim()),
+                Err(e) => log::warn!("注册 clearclip:// 协议失败：{e}"),
             };
             run(&["add", base, "/ve", "/d", "URL:ClearClip Protocol", "/f"]);
             run(&["add", base, "/v", "URL Protocol", "/d", "", "/f"]);
             run(&["add", &format!(r"{base}\DefaultIcon"), "/ve", "/d", &format!("\"{exe}\",0"), "/f"]);
             run(&["add", &format!(r"{base}\shell\open\command"), "/ve", "/d", &cmd_val, "/f"]);
+            log::info!("已注册 clearclip:// 协议 → {exe}");
         });
     }
 }

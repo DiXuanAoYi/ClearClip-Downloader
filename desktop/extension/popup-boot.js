@@ -73,13 +73,13 @@ if ($('openCollage')) $('openCollage').onclick = openCollageTab
 if ($('openCollageTools')) $('openCollageTools').onclick = openCollageTab
 if ($('wakeApp')) {
   $('wakeApp').onclick = async () => {
-    msg('正在唤起清影桌面端…')
-    const ok = await wakeDesktop()
+    msg('正在唤起清影桌面端… 若浏览器问“要打开清影吗”，请勾选“始终允许”并点打开')
+    const ok = await wakeViaBackground()
     if (ok) {
       await refreshConn()
       msg('清影已启动并连接成功', 'ok')
     } else {
-      msg('未检测到清影启动。请先手动打开一次清影（首次运行会自动注册 clearclip:// 协议），之后即可一键唤起。', 'err')
+      msg('没能唤起清影。请确认浏览器弹出的“打开清影”确认框点了允许；若没有弹框，请先手动打开一次清影（会自动注册 clearclip:// 协议）。', 'err')
     }
   }
 }
@@ -147,8 +147,8 @@ $('send').onclick = async () => {
     } catch (e) {
       if (e?.code !== 'offline') throw e
       msg('清影未运行，正在尝试自动唤起…')
-      const woke = await wakeDesktop()
-      if (!woke) throw new Error('未能自动唤起清影。请先手动打开一次清影（首次运行会注册 clearclip:// 协议），之后即可自动唤起。')
+      const woke = await wakeViaBackground()
+      if (!woke) throw new Error('未能自动唤起清影。请点“启动清影”并在浏览器弹框里允许打开，或先手动打开一次清影。')
       await refreshConn()
       out = await doSend()
     }

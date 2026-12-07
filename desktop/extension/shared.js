@@ -113,29 +113,41 @@ async function firstTimeSync(pageUrl) {
 /**
  * 通过 clearclip://wake 自定义协议唤起已关闭的桌面端主程序，并轮询等待本机接口就绪（最多约 6 秒）。
  */
-async function wakeDesktop(timeoutMs = 6000) {
+async function wakeDesktop(timeoutMs = 30000) {
+  // 浏览器对自定义协议链接要弹“要打开清影吗？”确认框，且确认框属于这个标签页：
+  // 所以标签页必须是前台可见的、并且等用户点完确认再关（以前是后台标签 1.5 秒后就关，确认框根本没机会出现）。
   let tmpTab = null
   try {
-    if (api.tabs?.create) {
-      tmpTab = await api.tabs.create({ url: 'clearclip://wake', active: false })
-      setTimeout(() => {
-        if (tmpTab?.id != null) api.tabs.remove(tmpTab.id).catch(() => {})
-      }, 1500)
-    }
+    if (api.tabs?.create) tmpTab = await api.tabs.create({ url: 'clearclip://wake', active: true })
   } catch (e) {
     logErr('wakeDesktop', e)
   }
+  const closeTab = () => {
+    if (tmpTab?.id != null) api.tabs.remove(tmpTab.id).catch(() => {})
+  }
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 500))
+    await new Promise((r) => setTimeout(r, 600))
     try {
       await call('/api/ping')
+      closeTab()
       return true
     } catch {
       /* 继续等主程序启动 */
     }
   }
+  closeTab()
   return false
+}
+
+/** 请后台脚本去唤起清影：弹出的标签页会让弹窗关闭，所以等待和轮询必须放在后台脚本里。 */
+async function wakeViaBackground() {
+  try {
+    const r = await api.runtime.sendMessage({ type: 'cc-wake' })
+    return !!r?.ok
+  } catch {
+    return false
+  }
 }
 
 /** 检查清影是否在运行、设置是否正确。返回 { ok, message } */
