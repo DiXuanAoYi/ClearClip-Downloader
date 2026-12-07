@@ -143,6 +143,35 @@ fn ignore_clipboard(app: &AppHandle, text: &str) {
     }
 }
 
+static CLOSED_AT_MS: AtomicU64 = AtomicU64::new(0);
+static CLOSED_KEY: Mutex<String> = Mutex::new(String::new());
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// 同一段文字在同一程序里：用户主动关掉之后，在选区没变之前不再重复弹出。
+fn close_key(app_exe: &str, raw: &str) -> String {
+    format!("{app_exe}\u{1}{raw}")
+}
+
+/// 用户主动关闭（点 ✕ / Esc）：记下当前选区，避免随后一次双击或原地点击又把浮窗弹出来。
+pub fn user_close(app: &AppHandle) {
+    let key = lock(&STATE).payload.as_ref().map(|p| close_key(&p.app, &p.raw_text)).unwrap_or_default();
+    *lock(&CLOSED_KEY) = key;
+    CLOSED_AT_MS.store(unix_ms(), Ordering::Relaxed);
+    hide(app);
+}
+
+/// 刚被用户关闭不久（600ms 内），或者是关闭时同一段文字：不要再弹。
+#[cfg(any(windows, test))]
+fn recently_closed(app_exe: &str, raw: &str) -> bool {
+    if unix_ms().saturating_sub(CLOSED_AT_MS.load(Ordering::Relaxed)) < 600 {
+        return true;
+    }
+    !raw.is_empty() && *lock(&CLOSED_KEY) == close_key(app_exe, raw)
+}
+
 /// 隐藏全局划词浮窗。
 pub fn hide(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(LABEL) {
@@ -334,7 +363,7 @@ pub async fn selbar_write(app: AppHandle) -> AppResult<bool> {
 
 #[tauri::command]
 pub fn selbar_hide(app: AppHandle) {
-    hide(&app);
+    user_close(&app);
 }
 
 #[tauri::command]
@@ -500,23 +529,43 @@ mod win {
         x >= pos.x && x <= pos.x + sz.width as i32 && y >= pos.y && y <= pos.y + sz.height as i32
     }
 
-    fn uia_selected_text(auto: &IUIAutomation) -> Option<String> {
-        let el = unsafe { auto.GetFocusedElement() }.ok()?;
-        let pat = unsafe { el.GetCurrentPattern(UIA_TextPatternId) }.ok()?;
-        let tp: IUIAutomationTextPattern = pat.cast().ok()?;
-        let arr = unsafe { tp.GetSelection() }.ok()?;
-        let len = unsafe { arr.Length() }.ok()?;
+    /// UIA 取词结果：有选中文字 / 控件支持文本模式但没选中 / 控件不支持（大多数自绘界面、Electron、游戏、Office 等）。
+    enum Uia {
+        Text(String),
+        NoSelection,
+        Unsupported,
+    }
+
+    fn uia_selected_text(auto: &IUIAutomation) -> Uia {
+        let Ok(el) = (unsafe { auto.GetFocusedElement() }) else { return Uia::Unsupported };
+        let Ok(pat) = (unsafe { el.GetCurrentPattern(UIA_TextPatternId) }) else { return Uia::Unsupported };
+        let Ok(tp) = pat.cast::<IUIAutomationTextPattern>() else { return Uia::Unsupported };
+        let Ok(arr) = (unsafe { tp.GetSelection() }) else { return Uia::Unsupported };
+        let len = unsafe { arr.Length() }.unwrap_or(0);
         if len <= 0 {
-            return None;
+            return Uia::NoSelection;
         }
-        let range = unsafe { arr.GetElement(0) }.ok()?;
-        let raw = unsafe { range.GetText(4000) }.ok()?.to_string();
-        let cleaned = clean_copy_text(&raw);
+        let Ok(range) = (unsafe { arr.GetElement(0) }) else { return Uia::Unsupported };
+        let Ok(raw) = (unsafe { range.GetText(4000) }) else { return Uia::Unsupported };
+        let cleaned = clean_copy_text(&raw.to_string());
         if cleaned.chars().count() >= 2 {
-            Some(cleaned)
+            Uia::Text(cleaned)
         } else {
-            None
+            Uia::NoSelection
         }
+    }
+
+    /// 点击是否落在 ✕ 按钮区域（浮窗最右上角）。WebView2 在“不抢焦点”窗口里偶尔收不到点击，所以关闭按钮由鼠标钩子兜底。
+    fn in_close_zone(app: &AppHandle, x: i32, y: i32) -> bool {
+        let Some(w) = app.get_webview_window(LABEL) else { return false };
+        if !w.is_visible().unwrap_or(false) {
+            return false;
+        }
+        let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) else { return false };
+        let s = w.scale_factor().unwrap_or(1.0);
+        let right = pos.x + sz.width as i32;
+        let left = right - (38.0 * s) as i32;
+        x >= left && x <= right - (2.0 * s) as i32 && y >= pos.y && y <= pos.y + (40.0 * s) as i32
     }
 
     fn own_exe() -> String {
@@ -542,14 +591,20 @@ mod win {
         loop {
             match rx.recv_timeout(Duration::from_millis(800)) {
                 Ok(Ev::Dismiss { x, y }) => {
-                    if !point_in_selbar(&app, x, y) {
+                    if in_close_zone(&app, x, y) {
+                        user_close(&app);
+                        shown_at = None;
+                    } else if !point_in_selbar(&app, x, y) {
                         hide(&app);
                         shown_at = None;
                     }
                 }
                 Ok(Ev::Select { x, y, drag_dist_sq, double_click }) => {
                     std::thread::sleep(Duration::from_millis(65));
-                    // 吞掉期间堆积的重复事件
+                    // 在浮窗自己身上抬起鼠标（点按钮）不算新的划词
+                    if point_in_selbar(&app, x, y) {
+                        continue;
+                    }
                     let Some(st) = app.try_state::<Arc<AppState>>() else { continue };
                     let cfg = st.settings_raw().selbar;
                     let locked = crate::security::status(&st).locked;
@@ -559,11 +614,23 @@ mod win {
                     }
                     let own = exe == own_exe() || crate::writeassist::is_own_window(hwnd);
                     let ctx = TriggerCtx { exe: exe.clone(), own, fullscreen: is_fullscreen(&app, hwnd, x, y), locked, drag_dist_sq, double_click };
-                    if should_trigger(&ctx, &cfg, now_secs()).is_err() {
+                    if let Err(why) = should_trigger(&ctx, &cfg, now_secs()) {
+                        log::info!("全局划词：跳过（{why:?}，{exe}）");
                         continue;
                     }
 
-                    let mut raw = auto.as_ref().and_then(uia_selected_text).unwrap_or_default();
+                    let uia = auto.as_ref().map_or(Uia::Unsupported, uia_selected_text);
+                    let mut lazy = false;
+                    let mut raw = String::new();
+                    match uia {
+                        Uia::Text(t) => raw = t,
+                        Uia::NoSelection => {
+                            log::info!("全局划词：{exe} 没有选中文字");
+                            continue;
+                        }
+                        // 控件读不出选区：先弹出浮窗，用户真点按钮时再向原窗口取词（零副作用）
+                        Uia::Unsupported => lazy = !is_terminal_exe(&exe),
+                    }
                     if raw.is_empty() && cfg.auto_copy_fallback && !is_terminal_exe(&exe) {
                         let prev = app.clipboard().read_text().ok();
                         if let Copied::Text(t) = crate::writeassist::copy_selection_now() {
@@ -576,15 +643,24 @@ mod win {
                         if raw.chars().count() < 2 {
                             continue;
                         }
+                        lazy = false;
                     }
 
-                    // 只有确实拿到选中文字时才弹出，避免拖拽滚动条/窗口或双击空白处误触
-                    if raw.is_empty() {
+                    if raw.is_empty() && !lazy {
                         continue;
                     }
+                    if recently_closed(&exe, &raw) {
+                        continue;
+                    }
+                    log::info!("全局划词：在 {exe} 弹出（{}）", if lazy { "点按钮时再取词" } else { "已取到文字" });
 
-                    let payload =
-                        SelbarPayload { text: collapse_text(&raw), raw_text: raw, app: exe, has_text: true, seq: SEQ.fetch_add(1, Ordering::Relaxed) };
+                    let payload = SelbarPayload {
+                        text: collapse_text(&raw),
+                        has_text: !raw.is_empty(),
+                        raw_text: raw,
+                        app: exe,
+                        seq: SEQ.fetch_add(1, Ordering::Relaxed),
+                    };
                     {
                         let mut s = lock(&STATE);
                         s.payload = Some(payload.clone());
@@ -636,6 +712,16 @@ mod tests {
         assert_eq!(clean_copy_text("\r\n  a\r\n  b\n\n"), "  a\n  b");
         assert_eq!(clean_copy_text("   \n\t "), "");
         assert_eq!(collapse_text("a\n  b\tc"), "a b c");
+    }
+
+    #[test]
+    fn closed_selection_does_not_pop_again() {
+        assert_ne!(close_key("a.exe", "x"), close_key("a.exe", "y"));
+        *lock(&CLOSED_KEY) = close_key("a.exe", "hello");
+        CLOSED_AT_MS.store(1, Ordering::Relaxed);
+        assert!(recently_closed("a.exe", "hello"), "same selection stays closed");
+        assert!(!recently_closed("a.exe", "other"));
+        assert!(!recently_closed("a.exe", ""));
     }
 
     #[test]

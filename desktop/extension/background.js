@@ -164,6 +164,18 @@ async function takeoverBypassed() {
   return Date.now() < Math.max(pausedUntil, bypassUntil)
 }
 
+// 弹窗请求唤起已关闭的清影：标签页一打开弹窗就会消失，所以等待放在这里
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'cc-wake' && ccGuard.fromSelf(sender, api.runtime.id)) {
+    wakeDesktop().then(
+      (ok) => sendResponse({ ok }),
+      () => sendResponse({ ok: false }),
+    )
+    return true
+  }
+  return undefined
+})
+
 // 内容脚本报告：按住 Alt 点击了页面，接下来几秒内的下载留给浏览器
 api.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.type === 'cc-bypass' && ccGuard.fromSelf(sender, api.runtime.id)) sessionStore.set({ bypassUntil: Date.now() + 6000 })
