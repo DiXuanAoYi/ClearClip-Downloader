@@ -1099,11 +1099,9 @@ mod win {
                             log::info!("全局划词：未弹出（{exe}，原因：非文本界面控件）");
                             continue;
                         }
-                        UiaResult::NoSelection => {
-                            log::info!("全局划词：未弹出（{exe}，原因：UIA 明确无选区）");
-                            continue;
-                        }
-                        UiaResult::Unsupported => {}
+                        // 浏览器网页正文、Electron、PDF 等的 UIA TextPattern 常常存在却读不到选区（返回空），
+                        // 不能据此断定“没有选中”；继续走后面的 Win32 / 剪贴板探测（探测在无选区时零副作用）。
+                        UiaResult::NoSelection | UiaResult::Unsupported => {}
                     }
 
                     // 第二层：Win32 经典 Edit / RichEdit

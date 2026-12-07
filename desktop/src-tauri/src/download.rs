@@ -686,7 +686,7 @@ pub fn schedule(app: &AppHandle) {
             e.snap.status = TaskStatus::Running;
             e.snap.error = None;
             e.snap.error_kind = None;
-            let _ = e.ctrl.send(CTRL_RUN);
+            let _ = e.ctrl.send_replace(CTRL_RUN);
             running.push(platform);
             to_start.push(e.snap.id);
             persist(&st, e);
@@ -765,7 +765,7 @@ pub fn prioritize(app: &AppHandle, id: i64) {
         if let Some(victim) = pick_victim(&running, &platform, settings.concurrency, site_limit(&st, &settings, &platform)) {
             if let Some(v) = list.iter_mut().find(|e| e.snap.id == victim) {
                 v.preempt = true;
-                let _ = v.ctrl.send(CTRL_PAUSE);
+                let _ = v.ctrl.send_replace(CTRL_PAUSE);
             }
         }
     }
@@ -2120,7 +2120,7 @@ pub fn pause(app: &AppHandle, id: i64) {
     let st = state(app);
     with_entry(&st, id, |e| match e.snap.status {
         TaskStatus::Running => {
-            let _ = e.ctrl.send(CTRL_PAUSE);
+            let _ = e.ctrl.send_replace(CTRL_PAUSE);
         }
         TaskStatus::Queued => {
             e.snap.status = TaskStatus::Paused;
@@ -2169,7 +2169,7 @@ pub fn cancel(app: &AppHandle, id: i64) {
     let settings = st.settings();
     with_entry(&st, id, |e| match e.snap.status {
         TaskStatus::Running => {
-            let _ = e.ctrl.send(CTRL_CANCEL);
+            let _ = e.ctrl.send_replace(CTRL_CANCEL);
         }
         TaskStatus::Queued | TaskStatus::Paused | TaskStatus::Failed => {
             e.snap.status = TaskStatus::Canceled;
@@ -2195,7 +2195,7 @@ pub fn remove(app: &AppHandle, id: i64) {
         if let Some(pos) = list.iter().position(|e| e.snap.id == id) {
             let e = list.remove(pos);
             if e.snap.status == TaskStatus::Running {
-                let _ = e.ctrl.send(CTRL_CANCEL);
+                let _ = e.ctrl.send_replace(CTRL_CANCEL);
             } else if e.snap.status != TaskStatus::Done {
                 for p in all_parts(&settings, &e) {
                     remove_part(&p);

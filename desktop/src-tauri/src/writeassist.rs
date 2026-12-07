@@ -658,7 +658,7 @@ mod sys {
         let before = unsafe { GetClipboardSequenceNumber() };
         ctrl_combo(b'C' as u16);
         let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(220) {
+        while t.elapsed() < Duration::from_millis(450) {
             if unsafe { GetClipboardSequenceNumber() } != before {
                 std::thread::sleep(Duration::from_millis(20));
                 if clip_has(CF_HDROP) || !clip_has(CF_UNICODETEXT) {
