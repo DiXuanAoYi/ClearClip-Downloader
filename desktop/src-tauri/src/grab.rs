@@ -151,6 +151,30 @@ pub fn sniff_ext(head: &[u8]) -> Option<&'static str> {
     if starts(b"PK\x03\x04") {
         return Some("zip");
     }
+    if starts(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return Some("7z");
+    }
+    if starts(&[0x52, 0x61, 0x72, 0x21, 0x1A, 0x07]) {
+        return Some("rar");
+    }
+    if starts(&[0x1F, 0x8B, 0x08]) {
+        return Some("gz");
+    }
+    if starts(b"BZh") && head.len() >= 10 {
+        return Some("bz2");
+    }
+    if starts(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
+        return Some("xz");
+    }
+    if starts(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        return Some("zst");
+    }
+    if starts(b"MZ") && head.len() >= 64 {
+        let pe_off = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as usize;
+        if pe_off + 4 <= head.len() && &head[pe_off..pe_off + 4] == b"PE\0\0" {
+            return Some("exe");
+        }
+    }
     let text = String::from_utf8_lossy(&head[..head.len().min(512)]).to_ascii_lowercase();
     let t = text.trim_start_matches('\u{feff}').trim_start();
     if t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg")) {
