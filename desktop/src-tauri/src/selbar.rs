@@ -164,6 +164,7 @@ pub fn user_close(app: &AppHandle) {
 }
 
 /// 刚被用户关闭不久（600ms 内），或者是关闭时同一段文字：不要再弹。
+#[cfg(any(windows, test))]
 fn recently_closed(app_exe: &str, raw: &str) -> bool {
     if unix_ms().saturating_sub(CLOSED_AT_MS.load(Ordering::Relaxed)) < 600 {
         return true;
