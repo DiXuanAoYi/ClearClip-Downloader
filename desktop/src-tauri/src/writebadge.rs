@@ -61,13 +61,13 @@ pub fn mark_ext_caps(family: &str, writing: bool, selbar: bool, now: i64) {
 /// 这个程序里扩展正在负责写作浮标吗。
 pub fn ext_covers(exe: &str, now: i64) -> bool {
     let Some(fam) = browser_family(exe) else { return false };
-    lock(&EXT_SEEN).iter().any(|(n, t)| n == fam && now - *t <= EXT_ALIVE_SECS)
+    lock(&EXT_SEEN).iter().any(|(n, t)| n == fam && now >= *t && now - *t <= EXT_ALIVE_SECS)
 }
 
 /// 这个程序里扩展正在负责划词工具条吗。
 pub fn ext_covers_selbar(exe: &str, now: i64) -> bool {
     let Some(fam) = browser_family(exe) else { return false };
-    lock(&EXT_SELBAR_SEEN).iter().any(|(n, t)| n == fam && now - *t <= EXT_ALIVE_SECS)
+    lock(&EXT_SELBAR_SEEN).iter().any(|(n, t)| n == fam && now >= *t && now - *t <= EXT_ALIVE_SECS)
 }
 
 /// 名称、说明里带这些词的输入框不出浮标（密码、验证码、银行卡、身份证……）。

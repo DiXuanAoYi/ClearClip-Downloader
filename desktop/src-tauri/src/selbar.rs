@@ -1329,13 +1329,13 @@ mod tests {
 
     #[test]
     fn ext_caps_decouple_writing_and_selbar() {
-        crate::writebadge::mark_ext_caps("edge", true, false, 8000);
-        assert!(crate::writebadge::ext_covers("msedge.exe", 8020));
-        assert!(!crate::writebadge::ext_covers_selbar("msedge.exe", 8020));
+        crate::writebadge::mark_ext_caps("opera", true, false, 8000);
+        assert!(crate::writebadge::ext_covers("opera.exe", 8020));
+        assert!(!crate::writebadge::ext_covers_selbar("opera.exe", 8020));
         let cfg = SelbarSettings::default();
-        let edge_ctx = TriggerCtx { exe: "msedge.exe".into(), ..ctx() };
-        assert!(should_trigger(&edge_ctx, &cfg, 8020).is_ok(), "扩展关掉划词条时桌面端应接手");
-        crate::writebadge::mark_ext_caps("edge", true, true, 8030);
-        assert_eq!(should_trigger(&edge_ctx, &cfg, 8040), Err(Skip::Extension));
+        let opera_ctx = TriggerCtx { exe: "opera.exe".into(), ..ctx() };
+        assert!(should_trigger(&opera_ctx, &cfg, 8020).is_ok(), "扩展关掉划词条时桌面端应接手");
+        crate::writebadge::mark_ext_caps("opera", true, true, 8030);
+        assert_eq!(should_trigger(&opera_ctx, &cfg, 8040), Err(Skip::Extension));
     }
 }
