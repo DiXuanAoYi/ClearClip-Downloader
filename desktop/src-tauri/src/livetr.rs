@@ -1446,6 +1446,7 @@ pub fn sc_history_clear(state: St<'_>) {
 #[tauri::command]
 pub fn sc_cache_clear() {
     livetx::cache_clear();
+    crate::ocr_pre::cache_clear();
 }
 
 #[cfg(test)]

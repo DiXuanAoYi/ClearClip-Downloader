@@ -701,18 +701,20 @@ impl WritingSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OcrApi {
-    /// ocrspace / baidu / google
+    /// ocrspace / baidu / google / tencent / aliyun / azure / volc / mistral / simpletex
     pub provider: String,
     pub key: String,
-    /// 百度需要 Secret Key
+    /// 百度 / 腾讯 / 阿里 / 火山需要的 Secret Key
     pub secret: String,
-    /// 自建或代理的地址；留空用官方地址
+    /// 自建或代理的地址（Azure 必填资源地址）；留空用官方地址
     pub endpoint: String,
+    /// 可选区域（如 ap-beijing / cn-hangzhou）
+    pub region: String,
 }
 
 impl Default for OcrApi {
     fn default() -> Self {
-        OcrApi { provider: "ocrspace".into(), key: String::new(), secret: String::new(), endpoint: String::new() }
+        OcrApi { provider: "ocrspace".into(), key: String::new(), secret: String::new(), endpoint: String::new(), region: String::new() }
     }
 }
 
@@ -753,11 +755,23 @@ pub struct LiveSettings {
     pub mode: String,
     /// 增强识字用哪个语言包：`auto`（按识字语言选）/ `default`（一律用默认的中英文模型）/ 指定的包名
     pub ocr_pack: String,
-    /// 识字：system（Windows 自带）/ enhanced（增强识字组件）/ api（云端识字服务）/ vision（视觉模型）
+    /// 识字：system / enhanced / got_ocr / surya / local_http / api / vision
     pub ocr: String,
     /// 系统识字用的语言（BCP-47，如 ja、en-US）；空表示用已装语言里最合适的
     pub ocr_lang: String,
     pub ocr_api: OcrApi,
+    /// 图像预处理预设：auto / standard / game / manga / off
+    pub ocr_pre_profile: String,
+    /// 低置信度自动兜底：none / api / got_ocr / surya / local_http / vision
+    pub ocr_fallback: String,
+    /// 本地自建 HTTP / GOT-OCR / Surya 服务预设：umi / rapidocr / got_ocr / surya / ollama / custom
+    pub ocr_local_preset: String,
+    /// 本地自建 OCR 服务地址（留空则按预设使用默认本机端口）
+    pub ocr_local_url: String,
+    /// 本地服务可选模型名或模式（如 Ollama 模型名 / GOT-OCR format 模式）
+    pub ocr_local_model: String,
+    /// 本地服务可选鉴权 Token
+    pub ocr_local_token: String,
     /// 译成什么语言；空表示用“设置 → AI”里的目标语言
     pub target_lang: String,
     /// 每秒看几次屏幕（1–10）
@@ -845,6 +859,12 @@ impl Default for LiveSettings {
             ocr_lang: String::new(),
             ocr_pack: "auto".into(),
             ocr_api: OcrApi::default(),
+            ocr_pre_profile: "auto".into(),
+            ocr_fallback: "none".into(),
+            ocr_local_preset: "umi".into(),
+            ocr_local_url: String::new(),
+            ocr_local_model: String::new(),
+            ocr_local_token: String::new(),
             target_lang: String::new(),
             fps: 2,
             stable_ms: 500,
@@ -898,8 +918,11 @@ impl LiveSettings {
             }
         };
         pick(&mut self.mode, &["standard", "subtitle", "manga", "voice"], "standard");
-        pick(&mut self.ocr, &["system", "enhanced", "api", "vision"], "system");
-        pick(&mut self.ocr_api.provider, &["ocrspace", "baidu", "google"], "ocrspace");
+        pick(&mut self.ocr, &["system", "enhanced", "got_ocr", "surya", "local_http", "api", "vision"], "system");
+        pick(&mut self.ocr_api.provider, &["ocrspace", "baidu", "google", "tencent", "aliyun", "azure", "volc", "mistral", "simpletex"], "ocrspace");
+        pick(&mut self.ocr_pre_profile, &["auto", "standard", "game", "manga", "off"], "auto");
+        pick(&mut self.ocr_fallback, &["none", "api", "got_ocr", "surya", "local_http", "vision"], "none");
+        pick(&mut self.ocr_local_preset, &["umi", "rapidocr", "got_ocr", "surya", "ollama", "custom"], "umi");
         pick(&mut self.sub_place, &["cover", "bar"], "cover");
         pick(&mut self.manga_engine, &["vision", "local"], "vision");
         pick(&mut self.manga_erase, &["fill", "inpaint", "none"], "fill");
@@ -925,6 +948,10 @@ impl LiveSettings {
         self.ocr_api.key = self.ocr_api.key.trim().to_string();
         self.ocr_api.secret = self.ocr_api.secret.trim().to_string();
         self.ocr_api.endpoint = self.ocr_api.endpoint.trim().to_string();
+        self.ocr_api.region = self.ocr_api.region.trim().chars().take(40).collect();
+        self.ocr_local_url = self.ocr_local_url.trim().to_string();
+        self.ocr_local_model = self.ocr_local_model.trim().chars().take(80).collect();
+        self.ocr_local_token = self.ocr_local_token.trim().to_string();
         self.fps = self.fps.clamp(1, 10);
         self.sub_fps = self.sub_fps.clamp(1, 12);
         self.stable_ms = self.stable_ms.clamp(100, 5000);

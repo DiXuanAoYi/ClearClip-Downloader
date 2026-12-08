@@ -418,3 +418,22 @@ fn rendered_pages_keep_red_as_red() {
     assert_eq!(&rgba[i..i + 4], &[255, 0, 0, 255], "红色页面中心像素应该是红的：{:?}", &rgba[i..i + 4]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pdf_inspector_detects_scanned_and_broken_cmap_pages() {
+    let empty = inspect_page_runs(&[], true);
+    assert_eq!(empty.kind, PageKind::Scanned);
+    assert!(empty.needs_ocr);
+
+    let clean = inspect_page_runs(&[run(0, "Normal English and 中文 paragraph text.", 50.0, 500.0, 350.0, 12.0)], false);
+    assert_eq!(clean.kind, PageKind::TextBased);
+    assert!(!clean.needs_ocr);
+
+    let broken = inspect_page_runs(&[run(0, "\u{E001}\u{E002}\u{FFFD}\u{FFFD}abc", 50.0, 500.0, 200.0, 12.0)], false);
+    assert_eq!(broken.kind, PageKind::BrokenFont);
+    assert!(broken.needs_ocr);
+
+    let mixed = inspect_page_runs(&[run(0, "Fig 1", 50.0, 500.0, 90.0, 12.0)], true);
+    assert_eq!(mixed.kind, PageKind::Mixed);
+    assert!(mixed.needs_ocr);
+}

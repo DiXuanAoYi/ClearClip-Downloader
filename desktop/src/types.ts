@@ -2271,10 +2271,40 @@ export interface VocabStats {
 // ---------- 实时屏幕翻译 ----------
 
 export interface OcrApi {
-  provider: 'ocrspace' | 'baidu' | 'google'
+  provider: 'ocrspace' | 'baidu' | 'google' | 'tencent' | 'aliyun' | 'azure' | 'volc' | 'mistral' | 'simpletex'
   key: string
   secret: string
   endpoint: string
+  region: string
+}
+
+export interface OcrModelInfo {
+  id: string
+  name: string
+  category: 'core' | 'document' | 'layout' | 'manga' | 'system'
+  desc: string
+  version: string
+  installedVersion: string
+  hasUpdate: boolean
+  installed: boolean
+  size: number
+  approxSize: string
+  dir: string
+  downloadable: boolean
+  systemDetected: boolean
+  source: string
+  defaultUrl: string
+  auxUrl: string
+  comboHint: string
+  files: string[]
+}
+
+export interface OcrTestResult {
+  ok: boolean
+  engine: string
+  ms: number
+  message: string
+  sampleLines: number
 }
 
 export interface ScreenProfile {
@@ -2302,9 +2332,15 @@ export interface ScreenSettings {
   hotkeyShot: string
   floatButton: boolean
   mode: 'standard' | 'subtitle' | 'manga' | 'voice'
-  ocr: 'system' | 'enhanced' | 'api' | 'vision'
+  ocr: 'system' | 'enhanced' | 'got_ocr' | 'surya' | 'local_http' | 'api' | 'vision'
   ocrLang: string
   ocrApi: OcrApi
+  ocrPreProfile: 'auto' | 'standard' | 'game' | 'manga' | 'off'
+  ocrFallback: 'none' | 'api' | 'got_ocr' | 'surya' | 'local_http' | 'vision'
+  ocrLocalPreset: 'umi' | 'rapidocr' | 'got_ocr' | 'surya' | 'ollama' | 'custom'
+  ocrLocalUrl: string
+  ocrLocalModel: string
+  ocrLocalToken: string
   targetLang: string
   fps: number
   stableMs: number
