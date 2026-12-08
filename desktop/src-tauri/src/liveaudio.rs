@@ -194,8 +194,9 @@ pub fn stop(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub fn sc_audio_start(app: tauri::AppHandle, state: tauri::State<'_, std::sync::Arc<crate::AppState>>) -> AppResult<crate::livetr::Status> {
-    start_audio(&app, state.inner())
+pub async fn sc_audio_start(app: tauri::AppHandle, state: tauri::State<'_, std::sync::Arc<crate::AppState>>) -> AppResult<crate::livetr::Status> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || start_audio(&app, &st)).await.map_err(|e| AppError::msg(format!("启动语音翻译失败：{e}")))?
 }
 
 /// 开始听（语音翻译）。已经在听就什么都不做。
@@ -217,13 +218,15 @@ pub fn start_audio(app: &tauri::AppHandle, state: &std::sync::Arc<crate::AppStat
         *STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
         RUNNING.store(true, Ordering::Relaxed);
         crate::livevoice::clear();
-        crate::livetr::ensure_subbar(app, &live);
         crate::livetr::emit_state(app, "语音翻译已开始");
         let app2 = app.clone();
         std::thread::spawn(move || {
-            if let Err(e) = win::run(&app2, &st, &stop) {
-                crate::livetr::emit_state(&app2, &format!("语音翻译出错：{}", e.message));
-            }
+            // 字幕悬浮条必须在后台线程创建，避免 Tauri v2 Windows 主线程 WebView2 建窗死锁
+            crate::livetr::ensure_subbar(&app2, &live);
+            let err_msg = match win::run(&app2, &st, &stop) {
+                Ok(()) => None,
+                Err(e) => Some(format!("语音翻译出错：{}", e.message)),
+            };
             // 只收拾自己的：停了又马上重新开始时，新的那次已经登记好了，不能把它标成“没在运行”
             let mine = {
                 let mut g = STOP.lock().unwrap_or_else(|e| e.into_inner());
@@ -236,7 +239,7 @@ pub fn start_audio(app: &tauri::AppHandle, state: &std::sync::Arc<crate::AppStat
             if mine {
                 RUNNING.store(false, Ordering::Relaxed);
                 crate::livetr::close_subbar_if_idle(&app2);
-                crate::livetr::emit_state(&app2, "");
+                crate::livetr::emit_state(&app2, err_msg.as_deref().unwrap_or(""));
             }
         });
     }
@@ -507,6 +510,24 @@ mod win {
                 &cfg.clone().into(),
                 move |d: &[i16], _| {
                     let f: Vec<f32> = d.iter().map(|x| f32::from(*x) / 32768.0).collect();
+                    drop(tx.send(mono16k(&f, ch, rate)))
+                },
+                err,
+                None,
+            ),
+            cpal::SampleFormat::I32 => dev.build_input_stream(
+                &cfg.clone().into(),
+                move |d: &[i32], _| {
+                    let f: Vec<f32> = d.iter().map(|x| (*x as f64 / 2_147_483_648.0) as f32).collect();
+                    drop(tx.send(mono16k(&f, ch, rate)))
+                },
+                err,
+                None,
+            ),
+            cpal::SampleFormat::U16 => dev.build_input_stream(
+                &cfg.clone().into(),
+                move |d: &[u16], _| {
+                    let f: Vec<f32> = d.iter().map(|x| (f32::from(*x) - 32768.0) / 32768.0).collect();
                     drop(tx.send(mono16k(&f, ch, rate)))
                 },
                 err,

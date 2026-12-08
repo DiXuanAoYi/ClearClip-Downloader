@@ -1248,15 +1248,20 @@ pub fn sc_pick_cancel(app: AppHandle) {
 
 /// 框选完成：`hwnd` 不为 0 表示点选了一个窗口，否则用 `rect`（屏幕物理像素）。
 #[tauri::command]
-pub fn sc_pick_done(app: AppHandle, state: St<'_>, rect: [i32; 4], hwnd: isize, mode: Option<String>) -> AppResult<Status> {
-    close_picker(&app);
-    let (_, exe0) = lock(&PICK_EXE).clone();
-    let t = if hwnd != 0 {
-        Target { kind: "window".into(), rect, hwnd, exe: crate::writeassist::exe_of_hwnd(hwnd), title: String::new() }
-    } else {
-        Target { kind: "region".into(), rect, hwnd: lock(&PICK_EXE).0, exe: exe0, title: String::new() }
-    };
-    start(&app, state.inner(), t, mode)
+pub async fn sc_pick_done(app: AppHandle, state: St<'_>, rect: [i32; 4], hwnd: isize, mode: Option<String>) -> AppResult<Status> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        close_picker(&app);
+        let (_, exe0) = lock(&PICK_EXE).clone();
+        let t = if hwnd != 0 {
+            Target { kind: "window".into(), rect, hwnd, exe: crate::writeassist::exe_of_hwnd(hwnd), title: String::new() }
+        } else {
+            Target { kind: "region".into(), rect, hwnd: lock(&PICK_EXE).0, exe: exe0, title: String::new() }
+        };
+        start(&app, &st, t, mode)
+    })
+    .await
+    .map_err(|e| AppError::msg(format!("启动屏幕翻译失败：{e}")))?
 }
 
 // ---------- 命令 ----------
@@ -1267,9 +1272,14 @@ pub fn sc_status() -> Status {
 }
 
 #[tauri::command]
-pub fn sc_start(app: AppHandle, state: St<'_>, target: Option<Target>, mode: Option<String>) -> AppResult<Status> {
-    let t = target.or_else(|| lock(&LAST).clone()).ok_or_else(|| AppError::invalid("还没有选择要翻译的区域。"))?;
-    start(&app, state.inner(), t, mode)
+pub async fn sc_start(app: AppHandle, state: St<'_>, target: Option<Target>, mode: Option<String>) -> AppResult<Status> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let t = target.or_else(|| lock(&LAST).clone()).ok_or_else(|| AppError::invalid("还没有选择要翻译的区域。"))?;
+        start(&app, &st, t, mode)
+    })
+    .await
+    .map_err(|e| AppError::msg(format!("启动屏幕翻译失败：{e}")))?
 }
 
 #[tauri::command]
