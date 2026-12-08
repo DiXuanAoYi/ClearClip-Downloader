@@ -9,6 +9,7 @@ export type ViewName = 'parse' | 'queue' | 'subs' | 'live' | 'screen' | 'filetr'
 export type LibraryTab = 'files' | 'inbox' | 'transfer' | 'history'
 export type ToolboxTab = 'video' | 'normalize' | 'edit' | 'lut' | 'subtitle' | 'tags' | 'ai'
 export type SettingsTab = 'download' | 'parse' | 'p2p' | 'network' | 'accounts' | 'phone' | 'ai' | 'writing' | 'automation' | 'security' | 'components' | 'diagnostics' | 'general'
+export type AiSubTab = 'chat' | 'stt' | 'ocr' | 'models'
 
 function readNavOpen(): boolean {
   try {
@@ -24,6 +25,7 @@ export const useAppStore = defineStore('app', () => {
   const info = ref<AppInfo | null>(null)
   const view = ref<ViewName>('parse')
   const settingsTab = ref<SettingsTab>('download')
+  const aiSubTab = ref<AiSubTab>('chat')
   const shortcutError = ref<string | null>(null)
   const libraryTab = ref<LibraryTab>('files')
   /** 需要处理的收到的链接数量（侧栏角标） */
@@ -84,8 +86,9 @@ export const useAppStore = defineStore('app', () => {
     view.value = 'parse'
   }
 
-  function goSettings(tab: SettingsTab) {
+  function goSettings(tab: SettingsTab, sub?: AiSubTab) {
     settingsTab.value = tab
+    if (tab === 'ai' && sub) aiSubTab.value = sub
     view.value = 'settings'
   }
 
@@ -171,7 +174,7 @@ export const useAppStore = defineStore('app', () => {
   }
   media.addEventListener('change', applyTheme)
 
-  return { homeMode, filetrRequest, goFiletr, settings, info, view, settingsTab, shortcutError, libraryTab, inboxUnhandled, loginRequest, lock, libraryQuery, pendingParse, batchRequest, openBatch, queueBatch, goQueueBatch, player, openPlayer, previewTask, goLibraryQuery, toolboxRequest, toolFiles, toolsFrom, navOpen, layoutWork, setNavOpen, refreshLock, goSettings, goLibrary, goToolbox, goLogin, load, save, patch, applyTheme, settingsRev }
+  return { homeMode, filetrRequest, goFiletr, settings, info, view, settingsTab, aiSubTab, shortcutError, libraryTab, inboxUnhandled, loginRequest, lock, libraryQuery, pendingParse, batchRequest, openBatch, queueBatch, goQueueBatch, player, openPlayer, previewTask, goLibraryQuery, toolboxRequest, toolFiles, toolsFrom, navOpen, layoutWork, setNavOpen, refreshLock, goSettings, goLibrary, goToolbox, goLogin, load, save, patch, applyTheme, settingsRev }
 })
 
 /**

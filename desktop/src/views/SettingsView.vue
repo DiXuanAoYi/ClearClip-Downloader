@@ -149,7 +149,7 @@ async function save() {
       </el-tab-pane>
 
       <el-tab-pane label="AI" name="ai">
-        <AiPanel v-model="form.ai" />
+        <AiPanel v-model="form.ai" v-model:live="form.live" />
       </el-tab-pane>
 
       <el-tab-pane label="写作" name="writing">

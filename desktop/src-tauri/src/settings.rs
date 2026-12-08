@@ -939,7 +939,7 @@ impl LiveSettings {
                 "auto".into()
             }
         };
-        pick(&mut self.audio_stt, &["local", "cloud", "volc", "xfyun"], "local");
+        pick(&mut self.audio_stt, &["local", "cloud", "volc", "xfyun", "aliyun", "tencent", "openai", "groq", "siliconflow"], "local");
         pick(&mut self.audio_source, &["system", "mic"], "system");
         self.audio_context = self.audio_context.min(10);
         self.ocr_lang = self.ocr_lang.trim().chars().take(16).collect();
@@ -1104,6 +1104,17 @@ pub struct AiSettings {
     pub stt_volc_app_id: String,
     /// 讯飞 AppID；SecretKey 在保险箱 `stt.xfyun_secret`
     pub stt_xfyun_app_id: String,
+    /// 阿里云百炼语音识别模型（qwen3-asr-flash / paraformer-v2 / sensevoice-v1）；密钥在保险箱 `stt.aliyun_key`
+    pub stt_aliyun_model: String,
+    /// 腾讯云语音识别地域（如 ap-beijing）与引擎模型（如 16k_zh_large）；密钥在保险箱 `stt.tencent_key`（SecretId:SecretKey）
+    pub stt_tencent_region: String,
+    pub stt_tencent_engine: String,
+    /// OpenAI 语音识别模型（gpt-4o-mini-transcribe / gpt-4o-transcribe / whisper-1）；密钥在保险箱 `stt.openai_key`
+    pub stt_openai_model: String,
+    /// Groq 语音识别模型（whisper-large-v3-turbo / whisper-large-v3）；密钥在保险箱 `stt.groq_key`
+    pub stt_groq_model: String,
+    /// 硅基流动语音识别模型（FunAudioLLM/SenseVoiceSmall / TeleAI/TeleSpeechASR）；密钥在保险箱 `stt.siliconflow_key`
+    pub stt_siliconflow_model: String,
     /// 用云端自带的顺滑（火山 `enable_ddc` 语义顺滑 / 讯飞顺滑词）去口水词；默认关，统一交给本地的字幕预处理
     pub stt_cloud_smooth: bool,
     /// 语音转文字接口地址；留空与上面相同
@@ -1158,6 +1169,12 @@ impl Default for AiSettings {
             stt_engine: "local".into(),
             stt_volc_app_id: String::new(),
             stt_xfyun_app_id: String::new(),
+            stt_aliyun_model: "qwen3-asr-flash".into(),
+            stt_tencent_region: "ap-beijing".into(),
+            stt_tencent_engine: "16k_zh_large".into(),
+            stt_openai_model: "gpt-4o-mini-transcribe".into(),
+            stt_groq_model: "whisper-large-v3-turbo".into(),
+            stt_siliconflow_model: "FunAudioLLM/SenseVoiceSmall".into(),
             stt_cloud_smooth: false,
             stt_base_url: String::new(),
             stt_model: "whisper-1".into(),
@@ -1199,13 +1216,23 @@ impl AiSettings {
             self.target_lang = AiSettings::default().target_lang;
         }
         self.batch_size = self.batch_size.clamp(5, 100);
-        if !matches!(self.stt_engine.as_str(), "api" | "local" | "volc" | "xfyun") {
+        if !matches!(self.stt_engine.as_str(), "api" | "local" | "volc" | "xfyun" | "aliyun" | "tencent" | "openai" | "groq" | "siliconflow") {
             self.stt_engine = "local".into();
         }
         self.stt_language = self.stt_language.trim().to_ascii_lowercase();
         self.whisper_bin = self.whisper_bin.trim().to_string();
         self.whisper_model = self.whisper_model.trim().to_string();
-        if !matches!(self.stt_local_model.as_str(), "" | "whisper_tiny" | "whisper_base" | "whisper_small" | "sensevoice") {
+        if !matches!(
+            self.stt_local_model.as_str(),
+            "" | "whisper_tiny"
+                | "whisper_base"
+                | "whisper_small"
+                | "whisper_turbo"
+                | "sensevoice"
+                | "qwen3_asr_0_6b"
+                | "qwen3_asr_1_7b"
+                | "parakeet_tdt_0_6b_v3"
+        ) {
             self.stt_local_model = String::new();
         }
         self.whisper_vad_model = self.whisper_vad_model.trim().to_string();
