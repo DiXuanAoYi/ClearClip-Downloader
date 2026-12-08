@@ -525,189 +525,6 @@ pub async fn test_xfyun_rt(app_id: &str, api_key: &str) -> AppResult<String> {
     Ok("连通：AppID 和 APIKey 有效，“实时语音转写”可以使用。".into())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn http_hint_separates_auth_quota_and_server() {
-        use reqwest::StatusCode as S;
-        assert!(http_hint("X", "控制台", S::UNAUTHORIZED, "").contains("鉴权失败"));
-        assert!(http_hint("X", "控制台", S::FORBIDDEN, "m").contains("鉴权失败"));
-        assert!(http_hint("X", "控制台", S::TOO_MANY_REQUESTS, "").contains("额度"));
-        assert!(http_hint("X", "控制台", S::BAD_GATEWAY, "").contains("服务端故障"));
-        assert!(http_hint("X", "控制台", S::BAD_REQUEST, "").contains("参数"));
-    }
-
-    #[test]
-    fn volc_auth_code_mentions_resource_and_quota() {
-        let h = volc_hint("45000010", "bad");
-        assert!(h.contains("鉴权") && h.contains("额度") && h.contains("开通"));
-    }
-
-    #[test]
-    fn volc_documented_codes_have_specific_hints() {
-        assert!(volc_hint("45000002", "").contains("空"));
-        assert!(volc_hint("45000001", "").contains("参数"));
-        assert!(volc_hint("45000151", "").contains("OGG"));
-        assert!(volc_hint("55000031", "").contains("繁忙"));
-        assert!(volc_hint("55030001", "").contains("内部错误"));
-        assert!(!volc_hint("45000002", "").contains("鉴权"));
-    }
-
-    #[test]
-    fn hmac_sha1_matches_rfc2202() {
-        // RFC 2202 测试向量 2：key = "Jefe"，msg = "what do ya want for nothing?"
-        let mac: String = hmac_sha1(b"Jefe", b"what do ya want for nothing?").iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(mac, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
-    }
-
-    #[test]
-    fn volc_headers_follow_the_console_generation() {
-        let new = volc_headers("", "k", "r");
-        assert!(new.iter().any(|(k, v)| *k == "X-Api-Key" && v == "k") && !new.iter().any(|(k, _)| *k == "X-Api-App-Key"));
-        let old = volc_headers("123", "tok", "r");
-        assert!(old.iter().any(|(k, v)| *k == "X-Api-App-Key" && v == "123") && old.iter().any(|(k, v)| *k == "X-Api-Access-Key" && v == "tok"));
-        assert!(old.iter().any(|(k, v)| *k == "X-Api-Resource-Id" && v == VOLC_RESOURCE));
-    }
-
-    #[test]
-    fn volc_response_is_parsed_into_cues() {
-        let v = json!({"audio_info": {"duration": 5000}, "result": {"text": "你好世界。再见。", "utterances": [
-            {"start_time": 100, "end_time": 1800, "text": "你好世界。"}, {"start_time": 2000, "end_time": 3000, "text": "再见。"}, {"start_time": 3000, "end_time": 3500, "text": "  "}]}});
-        let c = parse_volc(&v, 5000);
-        assert_eq!(c.len(), 2);
-        assert_eq!((c[0].start, c[0].end, c[0].lines[0].as_str()), (100, 1800, "你好世界。"));
-        // 没有分句：整段文字一条
-        let only = parse_volc(&json!({"result": {"text": "hello"}}), 4000);
-        assert_eq!((only.len(), only[0].end), (1, 4000));
-        assert!(parse_volc(&json!({"result": {}}), 100).is_empty());
-    }
-
-    #[test]
-    fn xfyun_signature_has_the_documented_shape() {
-        // signa = base64(HmacSHA1(md5(appId+ts), secret))：20 字节摘要 → 28 个字符的 base64
-        let s = xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041814");
-        assert_eq!(s.len(), 28);
-        assert!(s.ends_with('='));
-        assert_eq!(s, xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041814"));
-        assert_ne!(s, xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041815"));
-    }
-
-    #[test]
-    fn xfyun_order_result_is_parsed() {
-        let one = json!({"st": {"bg": "1200", "ed": "4810", "rt": [{"ws": [
-            {"cw": [{"w": "今天", "wp": "n"}]}, {"cw": [{"w": "嗯", "wp": "s"}]}, {"cw": [{"w": "天气", "wp": "n"}]}, {"cw": [{"w": "。", "wp": "p"}]}]}]}});
-        let order = json!({"lattice": [{"json_1best": one.to_string()}, {"json_1best": "not json"}]}).to_string();
-        let c = parse_xfyun_order_result(&order, false);
-        assert_eq!(c.len(), 1);
-        assert_eq!((c[0].start, c[0].end), (1200, 4810));
-        assert_eq!(c[0].lines[0], "今天嗯天气。", "顺滑词先保留，交给预处理决定去不去");
-        assert_eq!(parse_xfyun_order_result(&order, true)[0].lines[0], "今天天气。", "开顺滑过滤后“嗯”被去掉");
-        assert!(parse_xfyun_order_result("garbage", false).is_empty());
-    }
-
-    #[test]
-    fn realtime_results_are_parsed() {
-        let fin = json!({"cn": {"st": {"bg": "0", "ed": "0", "type": "0", "rt": [{"ws": [{"cw": [{"w": "你好", "wp": "n"}]}, {"cw": [{"w": "呃", "wp": "s"}]}, {"cw": [{"w": "。", "wp": "p"}]}]}]}}}).to_string();
-        assert_eq!(parse_rt_result(&fin, false), Some((true, "你好呃。".into())));
-        assert_eq!(parse_rt_result(&fin, true), Some((true, "你好。".into())));
-        let interim = json!({"cn": {"st": {"type": "1", "rt": [{"ws": [{"cw": [{"w": "你", "wp": "n"}]}]}]}}}).to_string();
-        assert_eq!(parse_rt_result(&interim, false), Some((false, "你".into())));
-        assert_eq!(parse_rt_result("nope", false), None);
-        assert!(xfyun_rt_url("wss://h/v1/ws", "app", "key", "1700000000").contains("appid=app&ts=1700000000&signa="));
-    }
-
-    #[test]
-    fn xfyun_polling_stays_within_the_documented_limit() {
-        // 官方：获取结果不得超过 100 次；总等待要比 10 分钟长，转写长音频才来得及
-        let total: u64 = (0..XFYUN_MAX_POLLS).map(|n| xfyun_poll_delay(n).as_secs()).sum();
-        assert_eq!(XFYUN_MAX_POLLS, 100);
-        assert!(total >= 600, "{total}");
-    }
-
-    #[test]
-    fn xfyun_error_codes_follow_the_docs() {
-        let h = |c: &str| xfyun_hint(&json!({"code": c, "descInfo": "d"}));
-        assert!(h("26604").contains("100 次"));
-        assert!(h("26632").contains("5 小时"));
-        assert!(h("26610").contains("参数"));
-        assert!(xfyun_fail_text(2).contains("转码"));
-        let rt = |c: &str| xfyun_rt_hint(&json!({"code": c, "desc": "x"}));
-        assert!(rt("37005").contains("15 秒"));
-        assert!(rt("10105").contains("白名单"));
-        assert!(rt("10110").contains("授权"));
-    }
-
-    #[test]
-    fn silent_wav_has_a_valid_header() {
-        let w = silent_wav(1000);
-        assert_eq!(w.len(), 44 + 32_000);
-        assert_eq!(&w[..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 32_000);
-    }
-
-    /// 本地起一个假的讯飞实时转写服务器，走完整的“握手 → 发音频 → 发结束 → 收定稿”流程。
-    #[tokio::test]
-    async fn realtime_client_runs_the_whole_flow_against_a_local_server() {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (sock, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
-            ws.send(Message::Text(json!({"action": "started", "code": "0"}).to_string().into())).await.unwrap();
-            let mut bytes = 0usize;
-            let mut ended = false;
-            while let Some(Ok(m)) = ws.next().await {
-                match m {
-                    // 官方文档：结束标识是二进制消息 {"end": true}
-                    Message::Binary(b) if b.as_ref() == br#"{"end": true}"# => {
-                        ended = true;
-                        break;
-                    }
-                    Message::Binary(b) => bytes += b.len(),
-                    _ => {}
-                }
-            }
-            let part = |t: &str, ty: &str| {
-                json!({"action": "result", "code": "0", "data": json!({"cn": {"st": {"type": ty, "rt": [{"ws": [{"cw": [{"w": t, "wp": "n"}]}]}]}}}).to_string()}).to_string()
-            };
-            assert!(ended, "结束帧必须是二进制消息");
-            ws.send(Message::Text(part("你", "1").into())).await.unwrap();
-            ws.send(Message::Text(part("你好", "0").into())).await.unwrap();
-            ws.send(Message::Text(part("世界。", "0").into())).await.unwrap();
-            ws.send(Message::Close(None)).await.unwrap();
-            bytes
-        });
-        let pcm = vec![0u8; RT_FRAME * 3 + 100];
-        let text = xfyun_rt_text_at(&format!("ws://{addr}/v1/ws"), None, &pcm, false).await.unwrap();
-        assert_eq!(text, "你好世界。", "中间结果不算，定稿按顺序拼起来");
-        assert_eq!(server.await.unwrap(), pcm.len(), "服务器收到了全部音频");
-    }
-
-    #[test]
-    fn aliyun_and_tencent_asr_responses_are_parsed() {
-        let ali = json!({"choices": [{"message": {"content": "阿里云百炼语音测试。"}}]});
-        let c = parse_aliyun_asr(&ali, 2000).unwrap();
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].lines[0], "阿里云百炼语音测试。");
-
-        let tc = json!({"Response": {"Result": "腾讯云语音识别成功。", "AudioDuration": 1800}});
-        let c2 = parse_tencent_asr(&tc, 2000).unwrap();
-        assert_eq!(c2.len(), 1);
-        assert_eq!(c2[0].lines[0], "腾讯云语音识别成功。");
-        assert_eq!(c2[0].end, 1800);
-
-        let tc_err = json!({"Response": {"Error": {"Code": "AuthFailure", "Message": "invalid key"}}});
-        assert!(parse_tencent_asr(&tc_err, 1000).is_err());
-
-        let oai = json!({"text": "Hello from Groq"});
-        assert_eq!(parse_openai_asr(&oai, 1500).unwrap()[0].lines[0], "Hello from Groq");
-    }
-}
-
 // ---------- 阿里云百炼语音识别（DashScope） ----------
 
 pub fn parse_aliyun_asr(v: &Value, duration_ms: u64) -> AppResult<Vec<Cue>> {
@@ -905,4 +722,187 @@ pub async fn openai_compat_recognize(
 pub async fn test_openai_compat(client: &reqwest::Client, url: &str, key: &str, model: &str, vendor_name: &str) -> AppResult<String> {
     let _ = openai_compat_recognize(client, url, key, model, "", &silent_wav(1000), 1000, vendor_name).await?;
     Ok(format!("连接成功：{vendor_name}可用。"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_hint_separates_auth_quota_and_server() {
+        use reqwest::StatusCode as S;
+        assert!(http_hint("X", "控制台", S::UNAUTHORIZED, "").contains("鉴权失败"));
+        assert!(http_hint("X", "控制台", S::FORBIDDEN, "m").contains("鉴权失败"));
+        assert!(http_hint("X", "控制台", S::TOO_MANY_REQUESTS, "").contains("额度"));
+        assert!(http_hint("X", "控制台", S::BAD_GATEWAY, "").contains("服务端故障"));
+        assert!(http_hint("X", "控制台", S::BAD_REQUEST, "").contains("参数"));
+    }
+
+    #[test]
+    fn volc_auth_code_mentions_resource_and_quota() {
+        let h = volc_hint("45000010", "bad");
+        assert!(h.contains("鉴权") && h.contains("额度") && h.contains("开通"));
+    }
+
+    #[test]
+    fn volc_documented_codes_have_specific_hints() {
+        assert!(volc_hint("45000002", "").contains("空"));
+        assert!(volc_hint("45000001", "").contains("参数"));
+        assert!(volc_hint("45000151", "").contains("OGG"));
+        assert!(volc_hint("55000031", "").contains("繁忙"));
+        assert!(volc_hint("55030001", "").contains("内部错误"));
+        assert!(!volc_hint("45000002", "").contains("鉴权"));
+    }
+
+    #[test]
+    fn hmac_sha1_matches_rfc2202() {
+        // RFC 2202 测试向量 2：key = "Jefe"，msg = "what do ya want for nothing?"
+        let mac: String = hmac_sha1(b"Jefe", b"what do ya want for nothing?").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(mac, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    }
+
+    #[test]
+    fn volc_headers_follow_the_console_generation() {
+        let new = volc_headers("", "k", "r");
+        assert!(new.iter().any(|(k, v)| *k == "X-Api-Key" && v == "k") && !new.iter().any(|(k, _)| *k == "X-Api-App-Key"));
+        let old = volc_headers("123", "tok", "r");
+        assert!(old.iter().any(|(k, v)| *k == "X-Api-App-Key" && v == "123") && old.iter().any(|(k, v)| *k == "X-Api-Access-Key" && v == "tok"));
+        assert!(old.iter().any(|(k, v)| *k == "X-Api-Resource-Id" && v == VOLC_RESOURCE));
+    }
+
+    #[test]
+    fn volc_response_is_parsed_into_cues() {
+        let v = json!({"audio_info": {"duration": 5000}, "result": {"text": "你好世界。再见。", "utterances": [
+            {"start_time": 100, "end_time": 1800, "text": "你好世界。"}, {"start_time": 2000, "end_time": 3000, "text": "再见。"}, {"start_time": 3000, "end_time": 3500, "text": "  "}]}});
+        let c = parse_volc(&v, 5000);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].start, c[0].end, c[0].lines[0].as_str()), (100, 1800, "你好世界。"));
+        // 没有分句：整段文字一条
+        let only = parse_volc(&json!({"result": {"text": "hello"}}), 4000);
+        assert_eq!((only.len(), only[0].end), (1, 4000));
+        assert!(parse_volc(&json!({"result": {}}), 100).is_empty());
+    }
+
+    #[test]
+    fn xfyun_signature_has_the_documented_shape() {
+        // signa = base64(HmacSHA1(md5(appId+ts), secret))：20 字节摘要 → 28 个字符的 base64
+        let s = xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041814");
+        assert_eq!(s.len(), 28);
+        assert!(s.ends_with('='));
+        assert_eq!(s, xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041814"));
+        assert_ne!(s, xfyun_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041815"));
+    }
+
+    #[test]
+    fn xfyun_order_result_is_parsed() {
+        let one = json!({"st": {"bg": "1200", "ed": "4810", "rt": [{"ws": [
+            {"cw": [{"w": "今天", "wp": "n"}]}, {"cw": [{"w": "嗯", "wp": "s"}]}, {"cw": [{"w": "天气", "wp": "n"}]}, {"cw": [{"w": "。", "wp": "p"}]}]}]}});
+        let order = json!({"lattice": [{"json_1best": one.to_string()}, {"json_1best": "not json"}]}).to_string();
+        let c = parse_xfyun_order_result(&order, false);
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].start, c[0].end), (1200, 4810));
+        assert_eq!(c[0].lines[0], "今天嗯天气。", "顺滑词先保留，交给预处理决定去不去");
+        assert_eq!(parse_xfyun_order_result(&order, true)[0].lines[0], "今天天气。", "开顺滑过滤后“嗯”被去掉");
+        assert!(parse_xfyun_order_result("garbage", false).is_empty());
+    }
+
+    #[test]
+    fn realtime_results_are_parsed() {
+        let fin = json!({"cn": {"st": {"bg": "0", "ed": "0", "type": "0", "rt": [{"ws": [{"cw": [{"w": "你好", "wp": "n"}]}, {"cw": [{"w": "呃", "wp": "s"}]}, {"cw": [{"w": "。", "wp": "p"}]}]}]}}}).to_string();
+        assert_eq!(parse_rt_result(&fin, false), Some((true, "你好呃。".into())));
+        assert_eq!(parse_rt_result(&fin, true), Some((true, "你好。".into())));
+        let interim = json!({"cn": {"st": {"type": "1", "rt": [{"ws": [{"cw": [{"w": "你", "wp": "n"}]}]}]}}}).to_string();
+        assert_eq!(parse_rt_result(&interim, false), Some((false, "你".into())));
+        assert_eq!(parse_rt_result("nope", false), None);
+        assert!(xfyun_rt_url("wss://h/v1/ws", "app", "key", "1700000000").contains("appid=app&ts=1700000000&signa="));
+    }
+
+    #[test]
+    fn xfyun_polling_stays_within_the_documented_limit() {
+        // 官方：获取结果不得超过 100 次；总等待要比 10 分钟长，转写长音频才来得及
+        let total: u64 = (0..XFYUN_MAX_POLLS).map(|n| xfyun_poll_delay(n).as_secs()).sum();
+        assert_eq!(XFYUN_MAX_POLLS, 100);
+        assert!(total >= 600, "{total}");
+    }
+
+    #[test]
+    fn xfyun_error_codes_follow_the_docs() {
+        let h = |c: &str| xfyun_hint(&json!({"code": c, "descInfo": "d"}));
+        assert!(h("26604").contains("100 次"));
+        assert!(h("26632").contains("5 小时"));
+        assert!(h("26610").contains("参数"));
+        assert!(xfyun_fail_text(2).contains("转码"));
+        let rt = |c: &str| xfyun_rt_hint(&json!({"code": c, "desc": "x"}));
+        assert!(rt("37005").contains("15 秒"));
+        assert!(rt("10105").contains("白名单"));
+        assert!(rt("10110").contains("授权"));
+    }
+
+    #[test]
+    fn silent_wav_has_a_valid_header() {
+        let w = silent_wav(1000);
+        assert_eq!(w.len(), 44 + 32_000);
+        assert_eq!(&w[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 32_000);
+    }
+
+    /// 本地起一个假的讯飞实时转写服务器，走完整的“握手 → 发音频 → 发结束 → 收定稿”流程。
+    #[tokio::test]
+    async fn realtime_client_runs_the_whole_flow_against_a_local_server() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            ws.send(Message::Text(json!({"action": "started", "code": "0"}).to_string().into())).await.unwrap();
+            let mut bytes = 0usize;
+            let mut ended = false;
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    // 官方文档：结束标识是二进制消息 {"end": true}
+                    Message::Binary(b) if b.as_ref() == br#"{"end": true}"# => {
+                        ended = true;
+                        break;
+                    }
+                    Message::Binary(b) => bytes += b.len(),
+                    _ => {}
+                }
+            }
+            let part = |t: &str, ty: &str| {
+                json!({"action": "result", "code": "0", "data": json!({"cn": {"st": {"type": ty, "rt": [{"ws": [{"cw": [{"w": t, "wp": "n"}]}]}]}}}).to_string()}).to_string()
+            };
+            assert!(ended, "结束帧必须是二进制消息");
+            ws.send(Message::Text(part("你", "1").into())).await.unwrap();
+            ws.send(Message::Text(part("你好", "0").into())).await.unwrap();
+            ws.send(Message::Text(part("世界。", "0").into())).await.unwrap();
+            ws.send(Message::Close(None)).await.unwrap();
+            bytes
+        });
+        let pcm = vec![0u8; RT_FRAME * 3 + 100];
+        let text = xfyun_rt_text_at(&format!("ws://{addr}/v1/ws"), None, &pcm, false).await.unwrap();
+        assert_eq!(text, "你好世界。", "中间结果不算，定稿按顺序拼起来");
+        assert_eq!(server.await.unwrap(), pcm.len(), "服务器收到了全部音频");
+    }
+
+    #[test]
+    fn aliyun_and_tencent_asr_responses_are_parsed() {
+        let ali = json!({"choices": [{"message": {"content": "阿里云百炼语音测试。"}}]});
+        let c = parse_aliyun_asr(&ali, 2000).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].lines[0], "阿里云百炼语音测试。");
+
+        let tc = json!({"Response": {"Result": "腾讯云语音识别成功。", "AudioDuration": 1800}});
+        let c2 = parse_tencent_asr(&tc, 2000).unwrap();
+        assert_eq!(c2.len(), 1);
+        assert_eq!(c2[0].lines[0], "腾讯云语音识别成功。");
+        assert_eq!(c2[0].end, 1800);
+
+        let tc_err = json!({"Response": {"Error": {"Code": "AuthFailure", "Message": "invalid key"}}});
+        assert!(parse_tencent_asr(&tc_err, 1000).is_err());
+
+        let oai = json!({"text": "Hello from Groq"});
+        assert_eq!(parse_openai_asr(&oai, 1500).unwrap()[0].lines[0], "Hello from Groq");
+    }
 }
