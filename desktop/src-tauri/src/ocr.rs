@@ -350,6 +350,58 @@ pub fn parse_simpletex(v: &Value) -> AppResult<Vec<OLine>> {
     Ok(text.lines().map(str::trim).filter(|s| !s.is_empty()).enumerate().map(|(i, s)| OLine::new(s, 0.0, i as f32 * 28.0, 600.0, 24.0)).collect())
 }
 
+/// 石榴智能 OCR（标准版 / 高精版）：兼容 `data.words_result`、`words_result`、`data.lines`、`results` 与纯文本。
+pub fn parse_shiliu(v: &Value) -> AppResult<Vec<OLine>> {
+    if v.get("success").and_then(Value::as_bool) == Some(false) {
+        let msg = v.get("message").or_else(|| v.get("msg")).and_then(Value::as_str).unwrap_or("识别失败");
+        return Err(AppError::msg(format!("石榴智能 OCR 出错：{msg}")));
+    }
+    if let Some(code) = v.get("code").and_then(Value::as_i64) {
+        if code != 0 && code != 200 {
+            let msg = v.get("message").or_else(|| v.get("msg")).and_then(Value::as_str).unwrap_or("识别失败");
+            return Err(AppError::msg(format!("石榴智能 OCR 出错（{code}）：{msg}")));
+        }
+    }
+    let arr = v
+        .pointer("/data/words_result")
+        .or_else(|| v.get("words_result"))
+        .or_else(|| v.pointer("/data/lines"))
+        .or_else(|| v.pointer("/data/results"))
+        .or_else(|| v.get("results"))
+        .and_then(Value::as_array);
+    if let Some(items) = arr {
+        let mut out = vec![];
+        for (i, item) in items.iter().enumerate() {
+            let text = item
+                .get("words")
+                .or_else(|| item.get("text"))
+                .or_else(|| item.get("word"))
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                continue;
+            }
+            if let Some(loc) = item.get("location") {
+                let x = loc.get("left").or_else(|| loc.get("x")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let y = loc.get("top").or_else(|| loc.get("y")).and_then(Value::as_f64).unwrap_or(i as f64 * 28.0) as f32;
+                let w = loc.get("width").or_else(|| loc.get("w")).and_then(Value::as_f64).unwrap_or(200.0) as f32;
+                let h = loc.get("height").or_else(|| loc.get("h")).and_then(Value::as_f64).unwrap_or(24.0) as f32;
+                out.push(OLine::new(text, x, y, w.max(1.0), h.max(1.0)));
+            } else {
+                out.push(OLine::new(text, 0.0, i as f32 * 28.0, 400.0, 24.0));
+            }
+        }
+        return Ok(out);
+    }
+    let text = v.pointer("/data/text").or_else(|| v.get("text")).and_then(Value::as_str).unwrap_or("").trim();
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(text.lines().map(str::trim).filter(|s| !s.is_empty()).enumerate().map(|(i, s)| OLine::new(s, 0.0, i as f32 * 28.0, 600.0, 24.0)).collect())
+}
+
 /// 解析通用本地 HTTP OCR 返回（兼容 Umi-OCR、RapidOCR-API、GOT-OCR Server、Surya Server 与 Ollama）。
 pub fn parse_local_http(v: &Value, preset: &str) -> AppResult<Vec<OLine>> {
     // 1. Ollama / OpenAI 视觉模型返回格式
@@ -565,6 +617,19 @@ pub async fn api_recognize(client: &reqwest::Client, api: &OcrApi, lang: &str, p
                 .await
                 .map_err(net_err)?;
             parse_simpletex(&json_of(r, "SimpleTex").await?)
+        }
+        "shiliu" | "shiliu_high" => {
+            let default_url = if api.provider == "shiliu_high" {
+                "https://ocr-api.shiliuai.com/api/advanced_general_ocr/v1"
+            } else {
+                "https://ocr-api.shiliuai.com/api/general_ocr/v1"
+            };
+            let url = if api.endpoint.is_empty() { default_url.to_string() } else { api.endpoint.clone() };
+            let raw_key = api.key.trim();
+            let auth = if raw_key.to_ascii_uppercase().starts_with("APPCODE ") { raw_key.to_string() } else { format!("APPCODE {raw_key}") };
+            let body = serde_json::json!({ "image_base64": b64 });
+            let r = client.post(&url).header("Authorization", auth).json(&body).send().await.map_err(net_err)?;
+            parse_shiliu(&json_of(r, "石榴智能 OCR").await?)
         }
         _ => {
             let url = if api.endpoint.is_empty() { "https://api.ocr.space/parse/image".to_string() } else { api.endpoint.clone() };
@@ -877,6 +942,9 @@ mod tests {
 
         let stex = json!({"status":true,"res":{"latex":"E = mc^2"}});
         assert_eq!(parse_simpletex(&stex).unwrap()[0].text, "E = mc^2");
+
+        let sl = json!({"code":200,"data":{"words_result":[{"words":"石榴智能测试","location":{"left":10,"top":20,"width":120,"height":24}}]}});
+        assert_eq!(parse_shiliu(&sl).unwrap()[0].text, "石榴智能测试");
 
         let surya = json!({"text_lines":[{"text":"Surya Line","bbox":[10,12,120,32]}]});
         assert_eq!(parse_local_http(&surya, "surya").unwrap()[0].text, "Surya Line");

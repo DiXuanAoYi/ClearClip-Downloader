@@ -1526,14 +1526,19 @@ pub enum LocalStt {
     SenseVoice,
 }
 
-fn sensevoice_ready() -> bool {
-    crate::ml::DATA_DIR.get().is_some_and(|d| crate::ml::sensevoice::find_files(d).is_some())
+fn sensevoice_ready_for(preferred: &str) -> bool {
+    crate::ml::DATA_DIR.get().is_some_and(|d| crate::ml::asr_models::find_ready_model(d, preferred).is_some())
 }
 
-/// 选了 SenseVoice 就用它；选了某个 Whisper 就用 Whisper；没选（自动）时 Whisper 能用就用 Whisper，不能用而 SenseVoice 装好了就用 SenseVoice。
+fn sensevoice_ready() -> bool {
+    sensevoice_ready_for("")
+}
+
+/// 选了 sherpa-onnx 开源模型（SenseVoice / Qwen3-ASR / Parakeet）就用它；选了某个 Whisper 就用 Whisper；
+/// 没选（自动）时 Whisper 能用就用 Whisper，不能用而任意 sherpa-onnx 模型装好了就用它。
 pub fn local_stt(settings: &Settings) -> LocalStt {
     match settings.ai.stt_local_model.as_str() {
-        crate::ml::sensevoice::MODEL_ID => LocalStt::SenseVoice,
+        m if crate::ml::asr_models::is_sherpa_model_id(m) => LocalStt::SenseVoice,
         m if m.starts_with("whisper_") => LocalStt::Whisper,
         _ if !(find_whisper_bin(settings).is_some() && find_whisper_model(settings).is_some()) && sensevoice_ready() => LocalStt::SenseVoice,
         _ => LocalStt::Whisper,
@@ -1543,7 +1548,7 @@ pub fn local_stt(settings: &Settings) -> LocalStt {
 /// 本机转写是否已经齐备（运行程序 + 模型都在）。
 pub fn local_stt_ready(settings: &Settings) -> bool {
     match local_stt(settings) {
-        LocalStt::SenseVoice => sensevoice_ready(),
+        LocalStt::SenseVoice => sensevoice_ready_for(&settings.ai.stt_local_model),
         LocalStt::Whisper => find_whisper_bin(settings).is_some() && find_whisper_model(settings).is_some(),
     }
 }
@@ -1568,17 +1573,17 @@ async fn extract_wav16k(ffmpeg: &Path, input: &Path, work: &Path) -> AppResult<P
 }
 
 async fn run_sensevoice_local(ctx: &JobCtx, ffmpeg: &Path, input: &Path, lang: &str, work: &Path) -> AppResult<Vec<Cue>> {
-    let files = crate::ml::DATA_DIR
-        .get()
-        .and_then(|d| crate::ml::sensevoice::find_files(d))
-        .ok_or_else(|| AppError::invalid("还没有装好 SenseVoice。请在“设置 → 组件 → 语音识别”里点“下载安装”（也可以在“设置 → AI”里装）。"))?;
+    let settings = ctx.st.settings();
+    let data = crate::ml::DATA_DIR.get().ok_or_else(|| AppError::invalid("本机数据目录尚未就绪。"))?;
+    let model_id = crate::ml::asr_models::find_ready_model(data, &settings.ai.stt_local_model)
+        .ok_or_else(|| AppError::invalid("还没有装好本机开源语音模型。请在“设置 → AI → 语音转文字”里下载 SenseVoice / Qwen3-ASR / Parakeet。"))?;
     ctx.note("正在提取音频…");
     let wav = extract_wav16k(ffmpeg, input, work).await?;
     ctx.check()?;
-    ctx.note("正在用 SenseVoice 识别（中文推荐，比 Whisper 快得多）…");
-    let cues = crate::ml::sensevoice::recognize(&files, &wav, lang, || ctx.canceled()).await?;
-    // SenseVoice 一段声音就是一条字幕，常常很长：统一在这里断开，视频字幕层、摘要文稿、字幕工坊都从这里拿结果
-    let settings = ctx.st.settings();
+    let label = crate::ml::asr_models::def_of(model_id).map(|d| d.name).unwrap_or(model_id);
+    ctx.note(format!("正在用本机 {label} 识别…"));
+    let cues = crate::ml::asr_models::recognize_sherpa(data, model_id, &wav, lang, || ctx.canceled()).await?;
+    // 统一在这里按句长断句，视频字幕层、摘要文稿、字幕工坊都从这里拿结果
     let so = crate::subgen::SegOpts::for_length(&settings.ai.cue_length);
     let mut out = crate::subgen::resegment(&cues, so);
     if settings.ai.cue_semantic {
@@ -1927,9 +1932,9 @@ pub fn use_local_stt(st: &AppState, settings: &Settings) -> bool {
     !own_api && local_stt_ready(settings)
 }
 
-/// 选了火山引擎 / 讯飞这两个专用云端引擎。
+/// 选了专用云端语音引擎（火山 / 讯飞 / 阿里云百炼 / 腾讯云 / OpenAI / Groq / 硅基流动）。
 pub fn is_cloud_stt(settings: &Settings) -> bool {
-    matches!(settings.ai.stt_engine.as_str(), "volc" | "xfyun")
+    matches!(settings.ai.stt_engine.as_str(), "volc" | "xfyun" | "aliyun" | "tencent" | "openai" | "groq" | "siliconflow")
 }
 
 /// 云端专用引擎缺什么：返回给用户看的原因。
@@ -1939,42 +1944,117 @@ fn cloud_stt_ready(st: &AppState, settings: &Settings) -> AppResult<()> {
         "xfyun" if settings.ai.stt_xfyun_app_id.trim().is_empty() || !st.vault.has(crate::stt_cloud::KEY_XFYUN) => {
             Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写讯飞的 AppID 和 SecretKey。"))
         }
+        "aliyun" if !st.vault.has(crate::stt_cloud::KEY_ALIYUN) => Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写阿里云百炼的 API Key。")),
+        "tencent" if !st.vault.has(crate::stt_cloud::KEY_TENCENT) => {
+            Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写腾讯云的 SecretId:SecretKey。"))
+        }
+        "openai" if !st.vault.has(crate::stt_cloud::KEY_OPENAI) => Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写 OpenAI 的 API Key。")),
+        "groq" if !st.vault.has(crate::stt_cloud::KEY_GROQ) => Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写 Groq 的 API Key。")),
+        "siliconflow" if !st.vault.has(crate::stt_cloud::KEY_SILICONFLOW) => Err(AppError::invalid("请先在“设置 → AI → 语音转文字”里填写硅基流动的 API Key。")),
         _ => Ok(()),
     }
 }
 
-/// 火山引擎 / 讯飞：整段音频上传，返回带时间的句子。
+/// 专用云端语音引擎：按引擎能力自动分片上传，返回带时间的句子。
 async fn transcribe_cloud(ctx: &JobCtx, settings: &Settings, ffmpeg: &Path, input: &Path, work: &Path) -> AppResult<Vec<Cue>> {
     cloud_stt_ready(&ctx.st, settings)?;
     ctx.note("正在提取音频…");
-    if settings.ai.stt_engine == "volc" {
-        const SEG: u64 = 600;
-        let key = ctx.st.vault.get(crate::stt_cloud::KEY_VOLC).unwrap_or_default();
-        let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::VOLC_URL)?.download;
-        let parts = split_audio_fmt(ffmpeg, input, work, SEG, true).await?;
-        let mut all: Vec<Cue> = vec![];
-        for (i, (file, offset)) in parts.iter().enumerate() {
-            ctx.check()?;
-            ctx.note(format!("火山引擎识别第 {} / {} 段…", i + 1, parts.len()));
-            ctx.percent(i as f64 / parts.len() as f64 * 100.0);
-            let bytes = std::fs::read(file)?;
-            let cues = crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, &bytes, SEG * 1000, settings.ai.stt_cloud_smooth).await?;
-            crate::vsum::append_segment(&mut all, cues, *offset);
+    match settings.ai.stt_engine.as_str() {
+        "volc" => {
+            const SEG: u64 = 600;
+            let key = ctx.st.vault.get(crate::stt_cloud::KEY_VOLC).unwrap_or_default();
+            let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::VOLC_URL)?.download;
+            let parts = split_audio_fmt(ffmpeg, input, work, SEG, true).await?;
+            let mut all: Vec<Cue> = vec![];
+            for (i, (file, offset)) in parts.iter().enumerate() {
+                ctx.check()?;
+                ctx.note(format!("豆包语音识别第 {} / {} 段…", i + 1, parts.len()));
+                ctx.percent(i as f64 / parts.len() as f64 * 100.0);
+                let bytes = std::fs::read(file)?;
+                let cues =
+                    crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, &bytes, SEG * 1000, settings.ai.stt_cloud_smooth).await?;
+                crate::vsum::append_segment(&mut all, cues, *offset);
+            }
+            Ok(all)
         }
-        Ok(all)
-    } else {
-        let secret = ctx.st.vault.get(crate::stt_cloud::KEY_XFYUN).unwrap_or_default();
-        let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::XFYUN_BASE)?.download;
-        // 讯飞自己能处理长音频：整段转成一个小文件上传
-        let parts = split_audio(ffmpeg, input, work, 60 * 60 * 6).await?;
-        let file = &parts[0].0;
-        let bytes = std::fs::read(file)?;
-        let approx_ms = bytes.len() as u64 * 8 / 32; // 32 kbps
-        ctx.note("上传到讯飞并等待识别…");
-        crate::stt_cloud::xfyun_recognize(&client, &settings.ai.stt_xfyun_app_id, &secret, bytes, "audio.m4a", approx_ms, settings.ai.stt_cloud_smooth, &|| {
-            ctx.canceled()
-        })
-        .await
+        "aliyun" => {
+            const SEG: u64 = 120;
+            let key = ctx.st.vault.get(crate::stt_cloud::KEY_ALIYUN).unwrap_or_default();
+            let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::ALIYUN_ASR_URL)?.download;
+            let parts = split_audio_fmt(ffmpeg, input, work, SEG, true).await?;
+            let mut all: Vec<Cue> = vec![];
+            for (i, (file, offset)) in parts.iter().enumerate() {
+                ctx.check()?;
+                ctx.note(format!("阿里云百炼识别第 {} / {} 段…", i + 1, parts.len()));
+                ctx.percent(i as f64 / parts.len() as f64 * 100.0);
+                let bytes = std::fs::read(file)?;
+                let cues =
+                    crate::stt_cloud::aliyun_recognize(&client, &key, &settings.ai.stt_aliyun_model, &bytes, SEG * 1000, &settings.ai.stt_language).await?;
+                crate::vsum::append_segment(&mut all, cues, *offset);
+            }
+            Ok(all)
+        }
+        "tencent" => {
+            // SentenceRecognition 单段上限 60 秒，保守切 45 秒
+            const SEG: u64 = 45;
+            let key = ctx.st.vault.get(crate::stt_cloud::KEY_TENCENT).unwrap_or_default();
+            let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::TENCENT_ASR_URL)?.download;
+            let parts = split_audio_fmt(ffmpeg, input, work, SEG, true).await?;
+            let mut all: Vec<Cue> = vec![];
+            for (i, (file, offset)) in parts.iter().enumerate() {
+                ctx.check()?;
+                ctx.note(format!("腾讯云识别第 {} / {} 段…", i + 1, parts.len()));
+                ctx.percent(i as f64 / parts.len() as f64 * 100.0);
+                let bytes = std::fs::read(file)?;
+                let cues =
+                    crate::stt_cloud::tencent_recognize(&client, &key, &settings.ai.stt_tencent_region, &settings.ai.stt_tencent_engine, &bytes, SEG * 1000)
+                        .await?;
+                crate::vsum::append_segment(&mut all, cues, *offset);
+            }
+            Ok(all)
+        }
+        "openai" | "groq" | "siliconflow" => {
+            const SEG: u64 = 300;
+            let (url, key_name, model, vendor) = match settings.ai.stt_engine.as_str() {
+                "openai" => (crate::stt_cloud::OPENAI_STT_URL, crate::stt_cloud::KEY_OPENAI, settings.ai.stt_openai_model.as_str(), "OpenAI 语音识别"),
+                "groq" => (crate::stt_cloud::GROQ_STT_URL, crate::stt_cloud::KEY_GROQ, settings.ai.stt_groq_model.as_str(), "Groq 语音识别"),
+                _ => (crate::stt_cloud::SILICONFLOW_STT_URL, crate::stt_cloud::KEY_SILICONFLOW, settings.ai.stt_siliconflow_model.as_str(), "硅基流动语音识别"),
+            };
+            let key = ctx.st.vault.get(key_name).unwrap_or_default();
+            let client = ctx.st.net.clients_for(&settings.network, url)?.download;
+            let parts = split_audio_fmt(ffmpeg, input, work, SEG, true).await?;
+            let mut all: Vec<Cue> = vec![];
+            for (i, (file, offset)) in parts.iter().enumerate() {
+                ctx.check()?;
+                ctx.note(format!("{vendor}第 {} / {} 段…", i + 1, parts.len()));
+                ctx.percent(i as f64 / parts.len() as f64 * 100.0);
+                let bytes = std::fs::read(file)?;
+                let cues = crate::stt_cloud::openai_compat_recognize(&client, url, &key, model, &settings.ai.stt_language, &bytes, SEG * 1000, vendor).await?;
+                crate::vsum::append_segment(&mut all, cues, *offset);
+            }
+            Ok(all)
+        }
+        _ => {
+            let secret = ctx.st.vault.get(crate::stt_cloud::KEY_XFYUN).unwrap_or_default();
+            let client = ctx.st.net.clients_for(&settings.network, crate::stt_cloud::XFYUN_BASE)?.download;
+            // 讯飞自己能处理长音频：整段转成一个小文件上传
+            let parts = split_audio(ffmpeg, input, work, 60 * 60 * 6).await?;
+            let file = &parts[0].0;
+            let bytes = std::fs::read(file)?;
+            let approx_ms = bytes.len() as u64 * 8 / 32; // 32 kbps
+            ctx.note("上传到讯飞并等待识别…");
+            crate::stt_cloud::xfyun_recognize(
+                &client,
+                &settings.ai.stt_xfyun_app_id,
+                &secret,
+                bytes,
+                "audio.m4a",
+                approx_ms,
+                settings.ai.stt_cloud_smooth,
+                &|| ctx.canceled(),
+            )
+            .await
+        }
     }
 }
 

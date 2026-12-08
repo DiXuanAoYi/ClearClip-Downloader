@@ -4,6 +4,12 @@
 
 ## 未发布
 
+- 【AI 能力中心重构 × 语音转文字全面升级 × 石榴智能 OCR】将模型与 API 配置统一收口至「设置 → AI」并重构为四大分区（详见 `docs/ai-hub-asr-design.md`）：
+  - **集中分栏 + 功能页轻量切换**：「设置 → AI」拆分为 **对话与翻译 / 语音转文字 (ASR) / 文字识别 (OCR) / 本地模型总览** 四个子标签；OCR 密钥与模型管理收口至 AI 中心，【屏幕翻译】等业务页精简为轻量引擎选择器与直达设置入口。
+  - **新增石榴智能 OCR**：云端 OCR 扩容至 11 家，支持石榴智能通用标准版与高精版（`Authorization: APPCODE` + Base64 直传）。
+  - **云端语音识别全家桶**：在豆包语音（火山引擎）与讯飞基础上，新增 **阿里云百炼（DashScope，支持 Qwen3-ASR-Flash / Paraformer / SenseVoice，Base64 同步直传无需 OSS）**、**腾讯云 ASR（TC3-HMAC-SHA256 `SentenceRecognition` 自动分片无需 COS）**，并将 **OpenAI（GPT-4o Transcribe / Whisper-1）**、**Groq（Whisper-v3-Turbo）**、**硅基流动（SenseVoiceSmall / TeleSpeechASR）** 独立化支持加密保存密钥与一键测试连接；【屏幕翻译 → 语音】同步打通全部本地与云端语音引擎。
+  - **统一本地开源 ASR 管理器**：基于共享 `sherpa-onnx` 运行库 + `Silero VAD` 新增 **Qwen3-ASR 0.6B / 1.7B (INT8)**、**NVIDIA Parakeet TDT 0.6B v3 (INT8)**、**FunASR SenseVoice-Small (INT8)** 与 **Whisper Large-v3-Turbo (q5_0)**，全量支持下载 / 检查更新 / 更新 / 手动加载本地文件或目录 / 删除与场景组合提示。**未验证**：本地无 MSVC 链接器，Rust 侧靠 CI 编译与单元测试验证，各云端真实密钥与新本地模型需实机验证。
+- 【修复：屏幕翻译语音模式点击“开始听”卡死且无效果】将 `sc_audio_start`、`sc_start`、`sc_pick_done` 改为异步 + `spawn_blocking`，并将 `ensure_subbar` 字幕悬浮条创建移至后台线程，消除 Tauri v2 Windows 主线程 WebView2 建窗死锁；同时修复音频采集报错在清理阶段被空消息瞬间覆盖的问题，并补充 `I32`/`U16` 采样格式兼容。**未验证**：需在真实 Windows 音频环回环境下实测。
 - 【屏幕翻译与文档 OCR 全面升级】新增三层 OCR 预处理/引擎/后处理管线与统一模型生命周期管理（详见 `docs/ocr-design.md`）：
   - **更多本地与自建 OCR 引擎**：支持 **Windows OneOCR** 本机自动探测（Win11 截图工具内置引擎，找不到自动回退 WinRT）、**PP-OCRv5（Mobile / Server + 方向分类器 Cls）**、**GOT-OCR 2.0（公式/表格/Markdown）**、**Surya OCR（多栏版面 + 90+ 语种）** 与 **本地自建 HTTP OCR 服务**（内置 Umi-OCR、RapidOCR、Ollama 本地视觉模型预设）。
   - **云端 OCR 扩容至 9 家**：在原有 OCR.space、百度、Google 基础上新增 **腾讯云 OCR（TC3-HMAC-SHA256）**、**阿里云 OCR**、**Azure AI Vision Read v4.0**、**火山引擎 OCR**、**Mistral OCR** 与 **SimpleTex 公式 OCR**，并支持一键「测试连接」。

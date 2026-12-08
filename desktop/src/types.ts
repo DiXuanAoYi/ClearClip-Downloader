@@ -683,9 +683,15 @@ export interface AiSettings {
   subCleanFiller: 'off' | 'conservative' | 'standard' | 'aggressive'
   subCleanPunct: boolean
   subCleanOutput: boolean
-  sttEngine: 'api' | 'local' | 'volc' | 'xfyun'
+  sttEngine: 'api' | 'local' | 'volc' | 'xfyun' | 'aliyun' | 'tencent' | 'openai' | 'groq' | 'siliconflow'
   sttVolcAppId: string
   sttXfyunAppId: string
+  sttAliyunModel: string
+  sttTencentRegion: string
+  sttTencentEngine: string
+  sttOpenaiModel: string
+  sttGroqModel: string
+  sttSiliconflowModel: string
   sttCloudSmooth: boolean
   sttBaseUrl: string
   sttModel: string
@@ -2116,6 +2122,21 @@ export interface SenseVoiceStatus {
   autoInstall: boolean
   note: string
 }
+
+export interface AsrModelInfo {
+  id: string
+  name: string
+  version: string
+  installedVersion: string
+  installed: boolean
+  runtimeReady: boolean
+  hasUpdate: boolean
+  size: number
+  approxSize: string
+  desc: string
+  comboHint: string
+  path: string
+}
 export interface ModelProgress {
   id: string
   got: number
@@ -2271,7 +2292,7 @@ export interface VocabStats {
 // ---------- 实时屏幕翻译 ----------
 
 export interface OcrApi {
-  provider: 'ocrspace' | 'baidu' | 'google' | 'tencent' | 'aliyun' | 'azure' | 'volc' | 'mistral' | 'simpletex'
+  provider: 'ocrspace' | 'baidu' | 'google' | 'tencent' | 'aliyun' | 'azure' | 'volc' | 'mistral' | 'simpletex' | 'shiliu' | 'shiliu_high'
   key: string
   secret: string
   endpoint: string
@@ -2372,7 +2393,7 @@ export interface ScreenSettings {
   /** 增强识字用哪个语言包：auto 按识字语言选 / default 默认 / 指定包名 */
   ocrPack: string
   audioLang: string
-  audioStt: 'local' | 'cloud' | 'volc' | 'xfyun'
+  audioStt: 'local' | 'cloud' | 'volc' | 'xfyun' | 'aliyun' | 'tencent' | 'openai' | 'groq' | 'siliconflow'
   audioBilingual: boolean
   /** 听什么：电脑正在播放的声音 / 麦克风 */
   audioSource: 'system' | 'mic'

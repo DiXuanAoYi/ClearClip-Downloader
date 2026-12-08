@@ -403,6 +403,31 @@ pub async fn stt_cloud_test(state: St<'_>, engine: String) -> AppResult<String> 
             }
             crate::stt_cloud::test_xfyun_rt(&s.ai.stt_xfyun_app_id, &key).await
         }
+        "aliyun" => {
+            let key = state.vault.get(crate::stt_cloud::KEY_ALIYUN).ok_or_else(|| AppError::invalid("请先保存阿里云百炼的 API Key。"))?;
+            let client = state.net.clients_for(&s.network, crate::stt_cloud::ALIYUN_ASR_URL)?.download;
+            crate::stt_cloud::test_aliyun(&client, &key, &s.ai.stt_aliyun_model).await
+        }
+        "tencent" => {
+            let key = state.vault.get(crate::stt_cloud::KEY_TENCENT).ok_or_else(|| AppError::invalid("请先保存腾讯云的 SecretId:SecretKey。"))?;
+            let client = state.net.clients_for(&s.network, crate::stt_cloud::TENCENT_ASR_URL)?.download;
+            crate::stt_cloud::test_tencent(&client, &key, &s.ai.stt_tencent_region, &s.ai.stt_tencent_engine).await
+        }
+        "openai" => {
+            let key = state.vault.get(crate::stt_cloud::KEY_OPENAI).ok_or_else(|| AppError::invalid("请先保存 OpenAI 的 API Key。"))?;
+            let client = state.net.clients_for(&s.network, crate::stt_cloud::OPENAI_STT_URL)?.download;
+            crate::stt_cloud::test_openai_compat(&client, crate::stt_cloud::OPENAI_STT_URL, &key, &s.ai.stt_openai_model, "OpenAI 语音识别").await
+        }
+        "groq" => {
+            let key = state.vault.get(crate::stt_cloud::KEY_GROQ).ok_or_else(|| AppError::invalid("请先保存 Groq 的 API Key。"))?;
+            let client = state.net.clients_for(&s.network, crate::stt_cloud::GROQ_STT_URL)?.download;
+            crate::stt_cloud::test_openai_compat(&client, crate::stt_cloud::GROQ_STT_URL, &key, &s.ai.stt_groq_model, "Groq 语音识别").await
+        }
+        "siliconflow" => {
+            let key = state.vault.get(crate::stt_cloud::KEY_SILICONFLOW).ok_or_else(|| AppError::invalid("请先保存硅基流动的 API Key。"))?;
+            let client = state.net.clients_for(&s.network, crate::stt_cloud::SILICONFLOW_STT_URL)?.download;
+            crate::stt_cloud::test_openai_compat(&client, crate::stt_cloud::SILICONFLOW_STT_URL, &key, &s.ai.stt_siliconflow_model, "硅基流动语音识别").await
+        }
         _ => Err(AppError::invalid("不认识的引擎。")),
     }
 }

@@ -209,8 +209,11 @@ pub fn start_audio(app: &tauri::AppHandle, state: &std::sync::Arc<crate::AppStat
     }
     let st = state.clone();
     let live = st.settings_raw().live;
-    if live.audio_stt == "local" && !crate::ml::DATA_DIR.get().is_some_and(|d| crate::ml::sensevoice::find_files(d).is_some()) {
-        return Err(AppError::invalid("本机语音识别还没装好。请在“设置 → AI”或“设置 → 组件”里安装 SenseVoice，或把语音识别改成云端。"));
+    let pref = st.settings_raw().ai.stt_local_model;
+    if live.audio_stt == "local" && !crate::ml::DATA_DIR.get().is_some_and(|d| crate::ml::asr_models::find_ready_model(d, &pref).is_some()) {
+        return Err(AppError::invalid(
+            "本机语音识别还没装好。请在“设置 → AI → 语音转文字”里下载 SenseVoice / Qwen3-ASR / Parakeet，或把语音识别改成云端引擎。",
+        ));
     }
     #[cfg(windows)]
     {
@@ -260,15 +263,17 @@ async fn recognize(
     engine: &str,
     stop: &std::sync::Arc<AtomicBool>,
 ) -> AppResult<String> {
-    // 火山引擎 / 讯飞：一句一句发给云端，说完一句很快就出字
-    if matches!(engine, "volc" | "xfyun") {
-        return recognize_cloud(st, wav, engine).await;
+    // 专用云端语音引擎：说完一句发往云端快速出字
+    if matches!(engine, "volc" | "xfyun" | "aliyun" | "tencent" | "openai" | "groq" | "siliconflow") {
+        return recognize_cloud(st, wav, lang, engine).await;
     }
     let cloud = engine == "cloud";
     if !cloud {
-        let files = crate::ml::DATA_DIR.get().and_then(|d| crate::ml::sensevoice::find_files(d)).ok_or_else(|| AppError::invalid("本机语音识别还没装好。"))?;
+        let pref = st.settings_raw().ai.stt_local_model;
+        let data = crate::ml::DATA_DIR.get().ok_or_else(|| AppError::invalid("本机语音识别还没装好。"))?;
+        let model_id = crate::ml::asr_models::find_ready_model(data, &pref).ok_or_else(|| AppError::invalid("本机语音识别还没装好。"))?;
         let stop2 = stop.clone();
-        let cues = crate::ml::sensevoice::recognize(&files, wav, lang, move || stop2.load(Ordering::Relaxed)).await?;
+        let cues = crate::ml::asr_models::recognize_sherpa(data, model_id, wav, lang, move || stop2.load(Ordering::Relaxed)).await?;
         return Ok(text_of(&cues));
     }
     let settings = st.settings_raw();
@@ -285,22 +290,53 @@ async fn recognize(
     Ok(text_of(&crate::subtitle::parse_srt(&srt)))
 }
 
-/// 火山引擎（极速版，整句 WAV）/ 讯飞（实时转写，整句 PCM）识别一句话。
-async fn recognize_cloud(st: &std::sync::Arc<crate::AppState>, wav: &std::path::Path, engine: &str) -> AppResult<String> {
+/// 专用云端语音引擎识别单句 WAV。
+async fn recognize_cloud(st: &std::sync::Arc<crate::AppState>, wav: &std::path::Path, lang: &str, engine: &str) -> AppResult<String> {
     let settings = st.settings_raw();
     let bytes = std::fs::read(wav)?;
-    if engine == "volc" {
-        let key = st.vault.get(crate::stt_cloud::KEY_VOLC).ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写火山引擎的密钥。"))?;
-        let client = st.net.clients_for(&settings.network, crate::stt_cloud::VOLC_URL)?.download;
-        let cues = crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, &bytes, 10_000, settings.ai.stt_cloud_smooth).await?;
-        Ok(text_of(&cues))
-    } else {
-        let key = st
-            .vault
-            .get(crate::stt_cloud::KEY_XFYUN_RT)
-            .ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写讯飞“实时语音转写”的 APIKey。"))?;
-        let pcm = bytes.get(44..).unwrap_or(&[]);
-        crate::stt_cloud::xfyun_rt_text(&settings.ai.stt_xfyun_app_id, &key, pcm, settings.ai.stt_cloud_smooth).await
+    match engine {
+        "volc" => {
+            let key = st.vault.get(crate::stt_cloud::KEY_VOLC).ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写豆包语音的密钥。"))?;
+            let client = st.net.clients_for(&settings.network, crate::stt_cloud::VOLC_URL)?.download;
+            let cues = crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, &bytes, 10_000, settings.ai.stt_cloud_smooth).await?;
+            Ok(text_of(&cues))
+        }
+        "aliyun" => {
+            let key =
+                st.vault.get(crate::stt_cloud::KEY_ALIYUN).ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写阿里云百炼的 API Key。"))?;
+            let client = st.net.clients_for(&settings.network, crate::stt_cloud::ALIYUN_ASR_URL)?.download;
+            let cues = crate::stt_cloud::aliyun_recognize(&client, &key, &settings.ai.stt_aliyun_model, &bytes, 10_000, lang).await?;
+            Ok(text_of(&cues))
+        }
+        "tencent" => {
+            let key = st
+                .vault
+                .get(crate::stt_cloud::KEY_TENCENT)
+                .ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写腾讯云的 SecretId:SecretKey。"))?;
+            let client = st.net.clients_for(&settings.network, crate::stt_cloud::TENCENT_ASR_URL)?.download;
+            let cues =
+                crate::stt_cloud::tencent_recognize(&client, &key, &settings.ai.stt_tencent_region, &settings.ai.stt_tencent_engine, &bytes, 10_000).await?;
+            Ok(text_of(&cues))
+        }
+        "openai" | "groq" | "siliconflow" => {
+            let (url, key_name, model, vendor) = match engine {
+                "openai" => (crate::stt_cloud::OPENAI_STT_URL, crate::stt_cloud::KEY_OPENAI, settings.ai.stt_openai_model.as_str(), "OpenAI 语音识别"),
+                "groq" => (crate::stt_cloud::GROQ_STT_URL, crate::stt_cloud::KEY_GROQ, settings.ai.stt_groq_model.as_str(), "Groq 语音识别"),
+                _ => (crate::stt_cloud::SILICONFLOW_STT_URL, crate::stt_cloud::KEY_SILICONFLOW, settings.ai.stt_siliconflow_model.as_str(), "硅基流动语音识别"),
+            };
+            let key = st.vault.get(key_name).ok_or_else(|| AppError::invalid(format!("请先在“设置 → AI → 语音转文字”里填写{vendor}的 API Key。")))?;
+            let client = st.net.clients_for(&settings.network, url)?.download;
+            let cues = crate::stt_cloud::openai_compat_recognize(&client, url, &key, model, lang, &bytes, 10_000, vendor).await?;
+            Ok(text_of(&cues))
+        }
+        _ => {
+            let key = st
+                .vault
+                .get(crate::stt_cloud::KEY_XFYUN_RT)
+                .ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写讯飞“实时语音转写”的 APIKey。"))?;
+            let pcm = bytes.get(44..).unwrap_or(&[]);
+            crate::stt_cloud::xfyun_rt_text(&settings.ai.stt_xfyun_app_id, &key, pcm, settings.ai.stt_cloud_smooth).await
+        }
     }
 }
 

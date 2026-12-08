@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import { open, save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { api, errorText } from '../api'
 import { useAppStore } from '../stores/app'
-import type { AppGlossaryPack, OcrModelInfo, OcrPack, OcrStatus, OcrTestResult, ScreenEntry, ScreenSettings, ScreenStatus, ScreenTarget, ScreenTry, ScreenWindow, ShotEntry, VoiceEntry } from '../types'
-import { formatBytes, formatDateTime } from '../utils/format'
+import type { AppGlossaryPack, OcrPack, OcrStatus, OcrTestResult, ScreenEntry, ScreenSettings, ScreenStatus, ScreenTarget, ScreenTry, ScreenWindow, ShotEntry, VoiceEntry } from '../types'
+import { formatDateTime } from '../utils/format'
 import { clone, merge3 } from '../utils/merge3'
 import { useTauriEvents } from '../composables/useTauriEvent'
 import { toastErr } from '../utils/toastErr'
@@ -54,23 +54,9 @@ const OCRS: { id: ScreenSettings['ocr']; name: string }[] = [
   { id: 'got_ocr', name: 'GOT-OCR 2.0（统一 OCR 2.0：公式 / 表格 / Markdown）' },
   { id: 'surya', name: 'Surya OCR（多栏版面分析 + 90+ 语种阅读顺序）' },
   { id: 'local_http', name: '本地自建服务（Umi-OCR / RapidOCR / Ollama 视觉）' },
-  { id: 'api', name: '云端识字服务（9 家可选，自带密钥）' },
+  { id: 'api', name: '云端识字服务（石榴智能 / 腾讯 / 百度等 11 家）' },
   { id: 'vision', name: '视觉模型（直接看图，会上传图片）' },
 ]
-
-const CLOUD_PROVIDERS: { id: ScreenSettings['ocrApi']['provider']; name: string; needSecret?: boolean; needEndpoint?: boolean; needRegion?: boolean; keyHint: string }[] = [
-  { id: 'ocrspace', name: 'OCR.space（有免费额度）', keyHint: 'API Key' },
-  { id: 'baidu', name: '百度智能云 OCR（高精度含位置）', needSecret: true, keyHint: 'API Key' },
-  { id: 'tencent', name: '腾讯云 OCR（通用高精度 TC3）', needSecret: true, needRegion: true, keyHint: 'SecretId' },
-  { id: 'aliyun', name: '阿里云 OCR（高精版 / AppCode）', keyHint: 'AppCode 或 Authorization' },
-  { id: 'azure', name: 'Azure AI Vision Read v4.0（国际多语种）', needEndpoint: true, keyHint: 'Ocp-Apim-Subscription-Key' },
-  { id: 'volc', name: '火山引擎 OCR（豆包/通用多语种）', keyHint: 'Bearer Token / Key' },
-  { id: 'google', name: 'Google Cloud Vision', keyHint: 'API Key' },
-  { id: 'mistral', name: 'Mistral OCR（文档 Markdown / 表格）', keyHint: 'Mistral API Key' },
-  { id: 'simpletex', name: 'SimpleTex（数学公式 / 论文 LaTeX）', keyHint: 'UAT / App Token' },
-]
-
-const activeCloudMeta = computed(() => CLOUD_PROVIDERS.find((p) => p.id === form.value.ocrApi.provider) ?? CLOUD_PROVIDERS[0])
 
 const comboHints = computed(() => {
   const hints: { title: string; desc: string }[] = []
@@ -219,7 +205,6 @@ onMounted(async () => {
   await refresh()
   void loadVoice()
   void loadPacks2()
-  void loadOcrModels()
   voiceTimer = setInterval(() => {
     if (st.value.audio) void loadVoice()
   }, 2000)
@@ -232,7 +217,6 @@ onMounted(async () => {
   offs = [
     await ev.on(api.onScreenState((s) => (st.value = s))),
     await ev.on(api.onOcrDownload((p) => (dl.value = p.got >= p.total && p.total > 0 ? null : { got: p.got, total: p.total }))),
-    await ev.on(api.onOcrModelProgress((p) => (modelDl.value = p.got >= p.total && p.total > 0 ? null : p))),
   ]
 })
 onBeforeUnmount(() => {
@@ -358,106 +342,9 @@ const ocrPacks = ref<OcrPack[]>([])
 async function loadPacks2() {
   ocrPacks.value = await api.ocrPacks().catch(() => ocrPacks.value)
 }
-async function importPack(id: string, kind: 'rec' | 'dict' | 'det') {
-  const f = await open({ multiple: false, title: kind === 'dict' ? '选择这个语言的字典（.txt）' : '选择这个语言的识别模型（.onnx）' })
-  if (typeof f !== 'string') return
-  try {
-    ocrPacks.value = await api.ocrPackImport(id, kind, f)
-  } catch (e) {
-    ElMessage.error(errorText(e))
-  }
-}
-async function installPack(id: string) {
-  try {
-    const rec = await ElMessageBox.prompt('识别模型（.onnx）的下载地址', '安装语言包', { inputPlaceholder: 'https://…/xxx_rec.onnx' })
-    const dict = await ElMessageBox.prompt('字典（.txt）的下载地址', '安装语言包', { inputPlaceholder: 'https://…/xxx_dict.txt' })
-    dl.value = { got: 0, total: 0 }
-    ocrPacks.value = await api.ocrPackInstall(id, rec.value, dict.value)
-    ElMessage.success('语言包已装好')
-  } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
-  } finally {
-    dl.value = null
-  }
-}
-async function removePack(id: string) {
-  ocrPacks.value = await api.ocrPackRemove(id).catch(() => ocrPacks.value)
-}
 
-// ---------- 统一本地 OCR 模型生命周期管理（下载 / 更新 / 加载 / 删除） ----------
-const ocrModels = ref<OcrModelInfo[]>([])
-const modelBusy = ref('')
-const modelDl = ref<{ id: string; what: string; got: number; total: number } | null>(null)
 const testingOcr = ref(false)
 const testResult = ref<OcrTestResult | null>(null)
-
-async function loadOcrModels() {
-  ocrModels.value = await api.ocrModelsList().catch(() => ocrModels.value)
-}
-
-async function checkModelUpdates() {
-  try {
-    ocrModels.value = await api.ocrModelCheckUpdates()
-    const n = ocrModels.value.filter((m) => m.hasUpdate).length
-    ElMessage.success(n > 0 ? `检测到 ${n} 个本地 OCR 模型有可用更新` : '所有已安装本地 OCR 模型均为最新')
-  } catch (e) {
-    ElMessage.error(errorText(e))
-  }
-}
-
-async function downloadOrUpdateModel(m: OcrModelInfo) {
-  modelBusy.value = m.id
-  try {
-    await api.ocrModelDownload(m.id)
-    await loadOcrModels()
-    ocr.value = await api.ocrStatus().catch(() => ocr.value)
-    ElMessage.success(`${m.name}${m.installed ? '已更新' : '已下载完成'}`)
-  } catch (e) {
-    ElMessage.error(errorText(e))
-  } finally {
-    modelBusy.value = ''
-    modelDl.value = null
-  }
-}
-
-async function loadLocalModel(m: OcrModelInfo, directory: boolean) {
-  const picked = await open({ multiple: false, directory, title: directory ? `选择 ${m.name} 模型目录` : `选择 ${m.name} 模型文件` })
-  if (typeof picked !== 'string') return
-  modelBusy.value = m.id
-  try {
-    await api.ocrModelLoad(m.id, picked)
-    await loadOcrModels()
-    ocr.value = await api.ocrStatus().catch(() => ocr.value)
-    ElMessage.success(`${m.name} 已加载到本地模型库`)
-  } catch (e) {
-    ElMessage.error(errorText(e))
-  } finally {
-    modelBusy.value = ''
-  }
-}
-
-async function deleteLocalModel(m: OcrModelInfo) {
-  try {
-    await ElMessageBox.confirm(`确认删除「${m.name}」本地文件吗？删除后可随时重新下载或导入。`, '删除 OCR 模型', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
-  modelBusy.value = m.id
-  try {
-    await api.ocrModelDelete(m.id)
-    await loadOcrModels()
-    ocr.value = await api.ocrStatus().catch(() => ocr.value)
-    ElMessage.success(`已删除 ${m.name}`)
-  } catch (e) {
-    ElMessage.error(errorText(e))
-  } finally {
-    modelBusy.value = ''
-  }
-}
 
 async function runOcrTest() {
   testingOcr.value = true
@@ -735,101 +622,17 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
           <small class="mute">Win11 优先探测系统内置 OneOCR，否则回退 WinRT OCR；缺少系统语言包时建议改用 PP-OCRv5、GOT-OCR 2.0 或 Surya。</small>
         </div>
 
-        <div v-if="form.ocr === 'got_ocr' || form.ocr === 'surya' || form.ocr === 'local_http'" class="field">
-          <label>{{ form.ocr === 'got_ocr' ? 'GOT-OCR 2.0 服务配置' : form.ocr === 'surya' ? 'Surya OCR 服务配置' : '本地自建 HTTP OCR 服务' }}</label>
-          <el-select v-if="form.ocr === 'local_http'" v-model="form.ocrLocalPreset" size="small" style="width: 260px">
-            <el-option value="umi" label="Umi-OCR（默认 127.0.0.1:1224）" />
-            <el-option value="rapidocr" label="RapidOCR-API（默认 127.0.0.1:9003）" />
-            <el-option value="got_ocr" label="GOT-OCR 2.0 Server（默认 127.0.0.1:8000）" />
-            <el-option value="surya" label="Surya Server（默认 127.0.0.1:8001）" />
-            <el-option value="ollama" label="Ollama 本地视觉模型（127.0.0.1:11434）" />
-            <el-option value="custom" label="自定义兼容 JSON 接口" />
-          </el-select>
-          <el-input
-            v-model="form.ocrLocalUrl"
-            size="small"
-            :placeholder="form.ocr === 'got_ocr' ? '留空默认 http://127.0.0.1:8000/ocr' : form.ocr === 'surya' ? '留空默认 http://127.0.0.1:8001/ocr' : '留空按预设使用本机默认端口'"
-          />
-          <el-input
-            v-model="form.ocrLocalModel"
-            size="small"
-            :placeholder="form.ocr === 'got_ocr' ? '识别模式：format（默认 Markdown/公式）或 plain' : form.ocr === 'surya' ? '可选附加参数或模型名' : '可选模型名（Ollama 必填，如 glm-ocr / minicpm-v）'"
-          />
-          <el-input v-model="form.ocrLocalToken" size="small" type="password" show-password placeholder="可选 Bearer Token（无鉴权留空）" />
-          <div class="row">
-            <el-button size="small" type="primary" :loading="testingOcr" @click="runOcrTest">测试服务连通性</el-button>
-            <span v-if="testResult" :class="testResult.ok ? 'ok' : 'mute'">{{ testResult.message }}</span>
-          </div>
-        </div>
-
-        <div v-if="form.ocr === 'api'" class="field">
-          <label>云端识字服务</label>
-          <el-select v-model="form.ocrApi.provider" size="small" style="width: 280px">
-            <el-option v-for="p in CLOUD_PROVIDERS" :key="p.id" :value="p.id" :label="p.name" />
-          </el-select>
-          <el-input v-model="form.ocrApi.key" size="small" type="password" show-password :placeholder="activeCloudMeta.keyHint" />
-          <el-input v-if="activeCloudMeta.needSecret" v-model="form.ocrApi.secret" size="small" type="password" show-password placeholder="Secret Key" />
-          <el-input v-if="activeCloudMeta.needRegion" v-model="form.ocrApi.region" size="small" placeholder="区域（可留空，默认 ap-beijing）" />
-          <el-input
-            v-model="form.ocrApi.endpoint"
-            size="small"
-            :placeholder="activeCloudMeta.needEndpoint ? '必填：Azure 资源地址（如 https://xxx.cognitiveservices.azure.com）' : '自建或代理地址（可留空，用官方地址）'"
-          />
-          <div class="row">
-            <el-button size="small" type="primary" :loading="testingOcr" @click="runOcrTest">测试连接</el-button>
-            <span v-if="testResult" :class="testResult.ok ? 'ok' : 'mute'">{{ testResult.message }}</span>
-          </div>
-          <small class="mute">选了云端识字，截下来的画面会发给这家服务。密钥只存在本机设置里。</small>
-        </div>
-
-        <div v-if="form.ocr === 'vision'" class="field"><small class="mute">用“设置 → AI”里选的视觉模型直接看图识字、翻译。准、能认游戏艺术字，但会上传图片，也更慢、更费额度。</small></div>
-
-        <div class="field model-mgr">
+        <div class="field">
           <div class="row" style="justify-content: space-between">
-            <label>本地 OCR 模型管理（下载 / 更新 / 加载 / 删除）</label>
-            <el-button size="small" text @click="checkModelUpdates">检查全部更新</el-button>
+            <label>当前配置状态与密钥/模型管理</label>
+            <el-button size="small" type="primary" plain @click="app.goSettings('ai', 'ocr')">前往「设置 → AI → 文字识别」配置密钥与本地模型 ↗</el-button>
           </div>
-          <div v-for="m in ocrModels" :key="m.id" class="mrow">
-            <div class="mhead">
-              <b>{{ m.name }}</b>
-              <span v-if="m.installed" class="ok">
-                {{ m.systemDetected ? '本机已就绪' : `已安装 · ${formatBytes(m.size)}` }}
-                <template v-if="m.installedVersion && m.installedVersion !== 'system'">（v{{ m.installedVersion }}）</template>
-              </span>
-              <span v-else class="mute">未安装 · {{ m.approxSize }}</span>
-              <span v-if="m.hasUpdate" class="mupd">有新版本 v{{ m.version }}</span>
-            </div>
-            <small class="mute block">{{ m.desc }}</small>
-            <small class="mute block">{{ m.comboHint }}</small>
-            <el-progress v-if="modelDl && modelDl.id === m.id" :percentage="modelDl.total > 0 ? Math.min(100, Math.round((modelDl.got * 100) / modelDl.total)) : 50" style="width: 220px" />
-            <div v-if="m.downloadable" class="row">
-              <el-button size="small" :type="m.hasUpdate || !m.installed ? 'primary' : 'default'" :loading="modelBusy === m.id" @click="downloadOrUpdateModel(m)">
-                {{ m.hasUpdate ? '更新' : m.installed ? '重新下载' : '下载' }}
-              </el-button>
-              <el-button size="small" text :disabled="modelBusy === m.id" @click="loadLocalModel(m, false)">加载文件</el-button>
-              <el-button size="small" text :disabled="modelBusy === m.id" @click="loadLocalModel(m, true)">加载目录</el-button>
-              <el-button v-if="m.installed" size="small" text type="danger" :disabled="modelBusy === m.id" @click="deleteLocalModel(m)">删除</el-button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="form.ocr === 'enhanced' || ocr?.installed" class="field">
-          <label>PP-OCR 多语种语言包</label><small class="mute block">针对韩文、俄文、阿拉伯文、带重音的拉丁字母与天城文可按需扩展</small>
+          <small class="mute block">
+            所有云端 OCR 密钥（石榴智能 / 腾讯云 / 百度 / 阿里云 / 火山 / Azure / Mistral / SimpleTex）、本地自建服务地址与本地模型下载/更新/删除已统一收口到「设置 → AI → 文字识别」，这里只保留快捷切换。
+          </small>
           <div class="row">
-            <el-select v-model="form.ocrPack" size="small" style="width: 260px">
-              <el-option value="auto" label="自动（按识字语言选，没装就用默认）" />
-              <el-option value="default" label="一律用默认的中英文模型" />
-              <el-option v-for="p in ocrPacks.filter((x) => x.installed)" :key="p.id" :value="p.id" :label="`固定用：${p.name}`" />
-            </el-select>
-          </div>
-          <div v-for="p in ocrPacks" :key="p.id" class="row pack">
-            <span class="pname">{{ p.name }}</span>
-            <span v-if="p.installed" class="ok">已安装 · {{ formatBytes(p.size) }}</span>
-            <span v-else class="mute">未安装</span>
-            <el-button size="small" text :disabled="!ocr?.installed" @click="importPack(p.id, 'rec')">导入识别模型</el-button>
-            <el-button size="small" text :disabled="!ocr?.installed" @click="importPack(p.id, 'dict')">导入字典</el-button>
-            <el-button size="small" text :disabled="!ocr?.installed" @click="installPack(p.id)">从地址安装</el-button>
-            <el-button v-if="p.installed" size="small" text type="danger" @click="removePack(p.id)">删除</el-button>
+            <el-button size="small" :loading="testingOcr" @click="runOcrTest">快速测试当前 OCR 引擎</el-button>
+            <span v-if="testResult" :class="testResult.ok ? 'ok' : 'mute'">{{ testResult.message }}</span>
           </div>
         </div>
       </el-tab-pane>
@@ -905,20 +708,28 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
         <div class="grid">
           <div class="field"><label>听的语言</label><el-input v-model="form.audioLang" size="small" placeholder="留空 = 自动判断" /></div>
           <div class="field">
-            <label>语音识别</label>
-            <el-radio-group v-model="form.audioStt">
-              <el-radio value="local">本机（SenseVoice）</el-radio>
-              <el-radio value="cloud">云端（OpenAI 兼容接口）</el-radio>
-              <el-radio value="volc">火山引擎（豆包）</el-radio>
-              <el-radio value="xfyun">讯飞</el-radio>
-            </el-radio-group>
+            <label>语音识别引擎</label>
+            <div class="row">
+              <el-select v-model="form.audioStt" size="small" style="width: 260px">
+                <el-option value="local" label="本机开源模型（SenseVoice / Qwen3-ASR / Parakeet）" />
+                <el-option value="volc" label="豆包语音（火山引擎）" />
+                <el-option value="aliyun" label="阿里云百炼语音识别" />
+                <el-option value="tencent" label="腾讯云语音识别" />
+                <el-option value="siliconflow" label="硅基流动语音识别" />
+                <el-option value="groq" label="Groq 语音识别" />
+                <el-option value="openai" label="OpenAI 语音识别" />
+                <el-option value="xfyun" label="讯飞实时语音转写" />
+                <el-option value="cloud" label="自定义 OpenAI 兼容接口" />
+              </el-select>
+              <el-button size="small" text type="primary" @click="app.goSettings('ai', 'stt')">去设置配置密钥与本地模型 ↗</el-button>
+            </div>
           </div>
         </div>
         <div class="kv"><span>字幕条里同时显示原文</span><el-switch v-model="form.audioBilingual" /></div>
-        <div class="kv"><span>边说边出字<small class="mute block">先显示原文草稿，说完再换成译文；只在本机识别时</small></span><el-switch v-model="form.audioDraft" :disabled="form.audioStt === 'cloud'" /></div>
+        <div class="kv"><span>边说边出字<small class="mute block">先显示原文草稿，说完再换成译文；只在本机识别时</small></span><el-switch v-model="form.audioDraft" :disabled="form.audioStt !== 'local'" /></div>
         <div class="field"><label>翻译时带上最近几句当上文：{{ form.audioContext || '不带' }}</label><el-slider v-model="form.audioContext" :min="0" :max="10" /></div>
         <small class="mute">带上文能让同一场对话里的人名、称呼、语气保持一致；会多发一点字给翻译模型。</small>
-        <small v-if="form.audioStt === 'volc' || form.audioStt === 'xfyun'" class="mute">火山引擎 / 讯飞是说完一句就把这一句发到云端识别（不是逐字流式），密钥和“测试连接”在“设置 → AI → 语音转文字”里；“边说边出字”草稿只在本机识别时有。</small>
+        <small v-if="form.audioStt !== 'local'" class="mute">云端语音引擎是说完一句发往云端识别，密钥管理与“测试连接”已统一收口到「设置 → AI → 语音转文字」；“边说边出字”草稿只在本机识别时生效。</small>
         <div class="kv"><span>语音字幕实时存到本地<small class="mute block">边听边把字幕写进一个 .srt 文件（每次“开始听”新建一个），停下来、关机、崩溃都不会丢。保存时同样做“设置 → AI”里的字幕预处理（去非语音说明和口水词），清理前的原文另存为 .srt.raw</small></span><el-switch v-model="form.audioAutosave" data-testid="audio-autosave" /></div>
         <div v-if="form.audioAutosave" class="field"><label>保存到</label><el-input v-model="form.audioSaveDir" size="small" class="mono" placeholder="留空 = 下载文件夹里的“语音字幕”" /></div>
         <div class="row">

@@ -15,7 +15,7 @@ import type {
 } from '../types'
 
 export const aiApi = {
-  sttCloudTest: (engine: 'volc' | 'xfyun' | 'xfyun_rt') => invoke<string>('stt_cloud_test', { engine }),
+  sttCloudTest: (engine: 'volc' | 'xfyun' | 'xfyun_rt' | 'aliyun' | 'tencent' | 'openai' | 'groq' | 'siliconflow') => invoke<string>('stt_cloud_test', { engine }),
   secretSet: (name: string, value: string) => invoke<void>('secret_set', { name, value }),
   tmStats: () => invoke<[number, number]>('tm_stats'),
   tmClear: () => invoke<number>('tm_clear'),

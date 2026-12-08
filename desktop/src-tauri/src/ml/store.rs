@@ -128,6 +128,18 @@ pub const MODELS: &[ModelDef] = &[
         n_fft: 0,
         note: "中文、口音和嘈杂环境明显更准，转写时间约是 base 的 3 倍",
     },
+    ModelDef {
+        id: "whisper_turbo",
+        label: "Whisper Large-v3-Turbo (q5_0，99 语种逐词剪辑)",
+        kind: "whisper",
+        ext: "bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        size_hint: "约 547 MB",
+        norm: Norm::Half,
+        fixed_side: 0,
+        n_fft: 0,
+        note: "OpenAI Large-v3 蒸馏加速版，99 语种高精度且支持逐词时间戳，适合“文稿剪辑”与多语种长视频",
+    },
 ];
 
 pub fn def(id: &str) -> AppResult<&'static ModelDef> {

@@ -23,10 +23,22 @@ use crate::subtitle::Cue;
 pub const VOLC_URL: &str = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
 pub const VOLC_RESOURCE: &str = "volc.bigasr.auc_turbo";
 pub const XFYUN_BASE: &str = "https://raasr.xfyun.cn/v2/api";
+pub const ALIYUN_ASR_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
+pub const TENCENT_ASR_HOST: &str = "asr.tencentcloudapi.com";
+pub const TENCENT_ASR_URL: &str = "https://asr.tencentcloudapi.com";
+pub const OPENAI_STT_URL: &str = "https://api.openai.com/v1/audio/transcriptions";
+pub const GROQ_STT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+pub const SILICONFLOW_STT_URL: &str = "https://api.siliconflow.cn/v1/audio/transcriptions";
 pub const KEY_VOLC: &str = "stt.volc_key";
 pub const KEY_XFYUN: &str = "stt.xfyun_secret";
 /// 讯飞“实时语音转写”（语音翻译用）的 APIKey，和录音文件转写的 SecretKey 不是同一个
 pub const KEY_XFYUN_RT: &str = "stt.xfyun_rt_key";
+pub const KEY_ALIYUN: &str = "stt.aliyun_key";
+/// 腾讯云 ASR：密钥栏填 `SecretId:SecretKey`
+pub const KEY_TENCENT: &str = "stt.tencent_key";
+pub const KEY_OPENAI: &str = "stt.openai_key";
+pub const KEY_GROQ: &str = "stt.groq_key";
+pub const KEY_SILICONFLOW: &str = "stt.siliconflow_key";
 
 // ---------- 火山引擎（豆包语音） ----------
 
@@ -513,6 +525,205 @@ pub async fn test_xfyun_rt(app_id: &str, api_key: &str) -> AppResult<String> {
     Ok("连通：AppID 和 APIKey 有效，“实时语音转写”可以使用。".into())
 }
 
+// ---------- 阿里云百炼语音识别（DashScope） ----------
+
+pub fn parse_aliyun_asr(v: &Value, duration_ms: u64) -> AppResult<Vec<Cue>> {
+    if let Some(err) = v.get("error") {
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or("识别失败");
+        return Err(AppError::msg(format!("阿里云百炼语音识别出错：{msg}")));
+    }
+    let text = v
+        .pointer("/choices/0/message/content")
+        .or_else(|| v.pointer("/output/choices/0/message/content/0/text"))
+        .or_else(|| v.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(vec![Cue { start: 0, end: duration_ms.max(1000), lines: vec![text.to_string()] }])
+}
+
+pub async fn aliyun_recognize(client: &reqwest::Client, key: &str, model: &str, wav_bytes: &[u8], duration_ms: u64, lang: &str) -> AppResult<Vec<Cue>> {
+    use base64::Engine;
+    let model = if model.trim().is_empty() { "qwen3-asr-flash" } else { model.trim() };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+    let data_uri = format!("data:audio/wav;base64,{b64}");
+    let mut asr_opts = json!({ "enable_itn": true });
+    if !lang.trim().is_empty() {
+        asr_opts["language"] = json!(lang.trim());
+    }
+    let body = json!({
+        "model": model,
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "input_audio",
+                "input_audio": { "data": data_uri, "format": "wav" }
+            }]
+        }],
+        "extra_body": { "asr_options": asr_opts }
+    });
+    let resp = client
+        .post(ALIYUN_ASR_URL)
+        .bearer_auth(key.trim())
+        .timeout(Duration::from_secs(180))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AppError::msg(net_hint("阿里云百炼语音识别", &e)))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = v.pointer("/error/message").or_else(|| v.get("message")).and_then(Value::as_str).unwrap_or("");
+        return Err(AppError::msg(http_hint("阿里云百炼语音识别", "阿里云百炼控制台（API-KEY 管理）", status, msg)));
+    }
+    parse_aliyun_asr(&v, duration_ms)
+}
+
+pub async fn test_aliyun(client: &reqwest::Client, key: &str, model: &str) -> AppResult<String> {
+    let _ = aliyun_recognize(client, key, model, &silent_wav(1000), 1000, "").await?;
+    Ok("连接成功：阿里云百炼语音识别可用。".into())
+}
+
+// ---------- 腾讯云语音识别（API 3.0 SentenceRecognition） ----------
+
+pub fn parse_tencent_asr(v: &Value, duration_ms: u64) -> AppResult<Vec<Cue>> {
+    let resp = v.get("Response").unwrap_or(v);
+    if let Some(err) = resp.get("Error") {
+        let code = err.get("Code").and_then(Value::as_str).unwrap_or("");
+        let msg = err.get("Message").and_then(Value::as_str).unwrap_or("识别失败");
+        return Err(AppError::msg(format!("腾讯云语音识别出错（{code}）：{msg}")));
+    }
+    let text = resp.get("Result").and_then(Value::as_str).unwrap_or("").trim();
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    let end = resp.get("AudioDuration").and_then(Value::as_u64).unwrap_or(duration_ms).max(1000);
+    Ok(vec![Cue { start: 0, end, lines: vec![text.to_string()] }])
+}
+
+pub async fn tencent_recognize(
+    client: &reqwest::Client,
+    secret_pair: &str,
+    region: &str,
+    engine_type: &str,
+    wav_bytes: &[u8],
+    duration_ms: u64,
+) -> AppResult<Vec<Cue>> {
+    use base64::Engine;
+    let (sid, skey) = secret_pair.trim().split_once(':').ok_or_else(|| AppError::invalid("腾讯云密钥格式应为 SecretId:SecretKey（英文冒号隔开）。"))?;
+    let region = if region.trim().is_empty() { "ap-beijing" } else { region.trim() };
+    let eng = if engine_type.trim().is_empty() { "16k_zh_large" } else { engine_type.trim() };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+    let payload = json!({
+        "EngSerViceType": eng,
+        "SourceType": 1,
+        "VoiceFormat": "wav",
+        "Data": b64,
+        "DataLen": wav_bytes.len()
+    })
+    .to_string();
+    let ts = crate::db::now().max(0) as u64;
+    let headers = crate::mt_cloud::tencent_headers(sid.trim(), skey.trim(), ts, TENCENT_ASR_HOST, "asr", "SentenceRecognition", "2019-06-14", region, &payload);
+    let mut req = client.post(TENCENT_ASR_URL).timeout(Duration::from_secs(60)).body(payload);
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    let resp = req.send().await.map_err(|e| AppError::msg(net_hint("腾讯云语音识别", &e)))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(AppError::msg(http_hint("腾讯云语音识别", "腾讯云控制台（访问管理 / 语音识别）", status, "")));
+    }
+    parse_tencent_asr(&v, duration_ms)
+}
+
+pub async fn test_tencent(client: &reqwest::Client, secret_pair: &str, region: &str, engine_type: &str) -> AppResult<String> {
+    let _ = tencent_recognize(client, secret_pair, region, engine_type, &silent_wav(1000), 1000).await?;
+    Ok("连接成功：腾讯云语音识别可用。".into())
+}
+
+// ---------- OpenAI / Groq / 硅基流动（兼容 /audio/transcriptions） ----------
+
+pub fn parse_openai_asr(v: &Value, duration_ms: u64) -> AppResult<Vec<Cue>> {
+    if let Some(err) = v.get("error") {
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or("识别失败");
+        return Err(AppError::msg(format!("云端语音识别出错：{msg}")));
+    }
+    if let Some(segs) = v.get("segments").and_then(Value::as_array) {
+        let mut out = vec![];
+        for s in segs {
+            let text = s.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            let st = (s.get("start").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as u64;
+            let ed = (s.get("end").and_then(Value::as_f64).unwrap_or(0.0) * 1000.0) as u64;
+            out.push(Cue { start: st, end: ed.max(st + 300), lines: vec![text.to_string()] });
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    let text = v.get("text").and_then(Value::as_str).unwrap_or("").trim();
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(vec![Cue { start: 0, end: duration_ms.max(1000), lines: vec![text.to_string()] }])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn openai_compat_recognize(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    model: &str,
+    lang: &str,
+    wav_bytes: &[u8],
+    duration_ms: u64,
+    vendor_name: &str,
+) -> AppResult<Vec<Cue>> {
+    const BOUNDARY: &str = "----ClearClipSttBoundary9xK2mN8pQ";
+    let mut body = Vec::with_capacity(wav_bytes.len() + 512);
+    let mut push_field = |name: &str, val: &str| {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes());
+    };
+    push_field("model", model.trim());
+    push_field("response_format", "verbose_json");
+    if !lang.trim().is_empty() {
+        push_field("language", lang.trim());
+    }
+    body.extend_from_slice(
+        format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(wav_bytes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+
+    let resp = client
+        .post(url)
+        .bearer_auth(key.trim())
+        .header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}"))
+        .timeout(Duration::from_secs(180))
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| AppError::msg(net_hint(vendor_name, &e)))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = v.pointer("/error/message").or_else(|| v.get("message")).and_then(Value::as_str).unwrap_or("");
+        return Err(AppError::msg(http_hint(vendor_name, vendor_name, status, msg)));
+    }
+    parse_openai_asr(&v, duration_ms)
+}
+
+pub async fn test_openai_compat(client: &reqwest::Client, url: &str, key: &str, model: &str, vendor_name: &str) -> AppResult<String> {
+    let _ = openai_compat_recognize(client, url, key, model, "", &silent_wav(1000), 1000, vendor_name).await?;
+    Ok(format!("连接成功：{vendor_name}可用。"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +884,25 @@ mod tests {
         let text = xfyun_rt_text_at(&format!("ws://{addr}/v1/ws"), None, &pcm, false).await.unwrap();
         assert_eq!(text, "你好世界。", "中间结果不算，定稿按顺序拼起来");
         assert_eq!(server.await.unwrap(), pcm.len(), "服务器收到了全部音频");
+    }
+
+    #[test]
+    fn aliyun_and_tencent_asr_responses_are_parsed() {
+        let ali = json!({"choices": [{"message": {"content": "阿里云百炼语音测试。"}}]});
+        let c = parse_aliyun_asr(&ali, 2000).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].lines[0], "阿里云百炼语音测试。");
+
+        let tc = json!({"Response": {"Result": "腾讯云语音识别成功。", "AudioDuration": 1800}});
+        let c2 = parse_tencent_asr(&tc, 2000).unwrap();
+        assert_eq!(c2.len(), 1);
+        assert_eq!(c2[0].lines[0], "腾讯云语音识别成功。");
+        assert_eq!(c2[0].end, 1800);
+
+        let tc_err = json!({"Response": {"Error": {"Code": "AuthFailure", "Message": "invalid key"}}});
+        assert!(parse_tencent_asr(&tc_err, 1000).is_err());
+
+        let oai = json!({"text": "Hello from Groq"});
+        assert_eq!(parse_openai_asr(&oai, 1500).unwrap()[0].lines[0], "Hello from Groq");
     }
 }
