@@ -281,7 +281,7 @@ pub fn build_cli_args(data_dir: &Path, id: &str, wav: &Path, lang: &str, threads
 }
 
 /// 统一执行本机 `sherpa-onnx` 推理并解析带时间戳的句子。
-pub async fn recognize_sherpa<F: Fn() -> bool + Send + Sync + 'static>(data_dir: &Path, id: &str, wav: &Path, lang: &str, canceled: F) -> AppResult<Vec<Cue>> {
+pub async fn recognize_sherpa<F: Fn() -> bool>(data_dir: &Path, id: &str, wav: &Path, lang: &str, canceled: F) -> AppResult<Vec<Cue>> {
     let threads = std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2);
     let (bin, args) = build_cli_args(data_dir, id, wav, lang, threads)?;
     let mut cmd = tokio::process::Command::new(&bin);
