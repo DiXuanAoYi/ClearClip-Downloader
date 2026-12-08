@@ -542,8 +542,10 @@ pub enum Copied {
 }
 
 /// 单次剪贴板二进制快照的最大内存预算（32 MiB），防止超大未压缩位图撑爆内存。
+#[cfg_attr(not(windows), allow(dead_code))]
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn snapshot_fits_budget(used: usize, next: usize) -> bool {
     used.checked_add(next).is_some_and(|total| total <= MAX_SNAPSHOT_BYTES)
 }
