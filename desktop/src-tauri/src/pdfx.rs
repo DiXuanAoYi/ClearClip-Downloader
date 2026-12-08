@@ -1185,6 +1185,89 @@ pub fn pdfx_remove(state: St<'_>) -> Status {
     status_of(&state.data_dir)
 }
 
+/// `pdf-inspector` 风格的 PDF 页面预检分类：毫秒级判定页面是否需要走 OCR/视觉模型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageKind {
+    /// 原生文字层完好，可直接零损提取与回写
+    TextBased,
+    /// 扫描页 / 纯图片页，需要走 OCR 或视觉模型
+    Scanned,
+    /// 图文混排页（原生文字较少且含大量图像）
+    Mixed,
+    /// 字体 ToUnicode CMap 损坏（提取出大量 `\u{FFFD}` 或私用区乱码），需强制路由给 OCR
+    BrokenFont,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInspection {
+    pub kind: PageKind,
+    pub char_count: usize,
+    pub garbled_ratio: f32,
+    pub needs_ocr: bool,
+    pub reason: String,
+}
+
+/// 统计提取文本中损坏字符（替换符 `\u{FFFD}`、私用区 PUA、异常控制字符）的占比。
+pub fn garbled_text_ratio(text: &str) -> f32 {
+    let mut total = 0usize;
+    let mut bad = 0usize;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            continue;
+        }
+        total += 1;
+        let u = c as u32;
+        if c == '\u{FFFD}' || (0xE000..=0xF8FF).contains(&u) || (u < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+            bad += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        bad as f32 / total as f32
+    }
+}
+
+/// 根据已提取的文字对象列表快速判定该页的分类与是否需要 OCR 路由。
+pub fn inspect_page_runs(runs: &[Run], has_large_image: bool) -> PageInspection {
+    let mut combined = String::new();
+    for r in runs {
+        combined.push_str(r.text.trim());
+    }
+    let char_count = combined.chars().filter(|c| !c.is_whitespace()).count();
+    let garbled_ratio = garbled_text_ratio(&combined);
+    if char_count == 0 {
+        return PageInspection {
+            kind: PageKind::Scanned,
+            char_count: 0,
+            garbled_ratio: 0.0,
+            needs_ocr: true,
+            reason: "页面无原生文字层，自动路由至 OCR / 视觉模型".into(),
+        };
+    }
+    if garbled_ratio >= 0.15 {
+        return PageInspection {
+            kind: PageKind::BrokenFont,
+            char_count,
+            garbled_ratio,
+            needs_ocr: true,
+            reason: format!("检测到字体 ToUnicode 映射损坏（乱码率 {:.0}%），建议改走 OCR 识字", garbled_ratio * 100.0),
+        };
+    }
+    if has_large_image && char_count < 24 {
+        return PageInspection {
+            kind: PageKind::Mixed,
+            char_count,
+            garbled_ratio,
+            needs_ocr: true,
+            reason: "图文混排且原生文字极少，建议配合 OCR 补全图中文字".into(),
+        };
+    }
+    PageInspection { kind: PageKind::TextBased, char_count, garbled_ratio, needs_ocr: false, reason: "原生文字层完好，直接无损提取排版".into() }
+}
+
 #[cfg(test)]
 #[path = "pdfx_tests.rs"]
 mod tests;

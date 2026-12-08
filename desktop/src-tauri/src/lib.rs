@@ -65,7 +65,9 @@ pub mod naming;
 pub mod net;
 pub mod notify;
 pub mod ocr;
+pub mod ocr_models;
 pub mod ocr_paddle;
+pub mod ocr_pre;
 pub mod organize;
 pub mod pdfx;
 pub mod phone;
@@ -921,6 +923,12 @@ pub fn run() {
             livetr::sc_history,
             livetr::sc_history_clear,
             livetr::sc_cache_clear,
+            ocr::ocr_test,
+            ocr_models::ocr_models_list,
+            ocr_models::ocr_model_check_updates,
+            ocr_models::ocr_model_download,
+            ocr_models::ocr_model_load,
+            ocr_models::ocr_model_delete,
             ocr_paddle::ocr_status,
             ocr_paddle::ocr_install,
             ocr_paddle::ocr_import,

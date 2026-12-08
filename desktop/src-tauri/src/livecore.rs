@@ -620,6 +620,78 @@ pub fn crop_bgra(bgra: &[u8], w: usize, h: usize, x: usize, y: usize, cw: usize,
     out
 }
 
+/// 分块局部 ROI 差分（Tile-based Diff）：将画面划分为 `cols × rows` 网格，
+/// 仅统计出现显著变化的网格占比，避免角落光标闪烁或小动画触发整屏重复 OCR。
+pub fn tile_diff_pct(prev: &[u8], cur: &[u8], w: usize, h: usize, cols: usize, rows: usize) -> f32 {
+    if w == 0 || h == 0 || cols == 0 || rows == 0 || prev.len() < w * h * 4 || cur.len() < w * h * 4 {
+        return 100.0;
+    }
+    let tw = (w / cols).max(1);
+    let th = (h / rows).max(1);
+    let mut changed_tiles = 0usize;
+    let total_tiles = cols * rows;
+    for ry in 0..rows {
+        let y0 = ry * th;
+        let y1 = if ry + 1 == rows { h } else { ((ry + 1) * th).min(h) };
+        for cx in 0..cols {
+            let x0 = cx * tw;
+            let x1 = if cx + 1 == cols { w } else { ((cx + 1) * tw).min(w) };
+            let step_x = ((x1 - x0) / 8).max(1);
+            let step_y = ((y1 - y0) / 8).max(1);
+            let (mut diff_px, mut sampled) = (0usize, 0usize);
+            for y in (y0..y1).step_by(step_y) {
+                for x in (x0..x1).step_by(step_x) {
+                    let i = (y * w + x) * 4;
+                    let d = (i32::from(prev[i]) - i32::from(cur[i])).abs()
+                        + (i32::from(prev[i + 1]) - i32::from(cur[i + 1])).abs()
+                        + (i32::from(prev[i + 2]) - i32::from(cur[i + 2])).abs();
+                    if d > 42 {
+                        diff_px += 1;
+                    }
+                    sampled += 1;
+                }
+            }
+            if sampled > 0 && diff_px * 100 / sampled >= 8 {
+                changed_tiles += 1;
+            }
+        }
+    }
+    (changed_tiles as f32) * 100.0 / (total_tiles as f32)
+}
+
+/// 漫画模式振假名（Furigana）自动过滤：
+/// 当一条竖排细窄假名注音紧贴在较宽竖排主列右侧且宽度不足主列 48% 时，将其过滤，避免破坏译文阅读顺序。
+pub fn drop_furigana(lines: Vec<OLine>) -> Vec<OLine> {
+    let is_kana_only = |s: &str| {
+        let t = s.trim();
+        !t.is_empty()
+            && t.chars().all(|c| {
+                let u = c as u32;
+                (0x3040..=0x30FF).contains(&u) || c == 'ー' || c == '・'
+            })
+    };
+    let mut keep = vec![true; lines.len()];
+    for (i, a) in lines.iter().enumerate() {
+        // 仅针对竖排窄条且纯假名注音
+        if a.h <= a.w * 1.4 || !is_kana_only(&a.text) {
+            continue;
+        }
+        for (j, b) in lines.iter().enumerate() {
+            if i == j || b.h <= b.w * 1.2 {
+                continue;
+            }
+            let width_small = a.w < b.w * 0.48;
+            let right_adjacent = a.x >= b.x + b.w * 0.65 && a.x <= b.x + b.w * 1.65;
+            let y_overlap = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            if width_small && right_adjacent && y_overlap > a.h * 0.5 {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    lines.into_iter().zip(keep).filter_map(|(l, k)| k.then_some(l)).collect()
+}
+
 /// 一屏文字的指纹：只看识别出的文字，用来判断“这一屏的文字有没有变”。
 pub fn text_key(groups: &[Group]) -> String {
     groups.iter().map(|g| norm(&g.text).into_iter().collect::<String>()).collect::<Vec<_>>().join("|")
@@ -1193,5 +1265,33 @@ mod tests {
         assert_eq!(b, [30.0, 20.0, 30.0, 10.0]);
         // 框里没有字
         assert!(ink_bbox(&img, w, h, 0.0, 40.0, 20.0, 15.0, [255, 255, 255], 0.1).is_none());
+    }
+
+    #[test]
+    fn tile_diff_ignores_single_corner_change() {
+        let a = solid(64, 64, [20, 20, 20, 255]);
+        let mut b = a.clone();
+        // 只改左上角 1 个 tile（4×4 共 16 块 → 变化占比 6.25%）
+        for y in 0..16 {
+            for x in 0..16 {
+                let i = (y * 64 + x) * 4;
+                b[i] = 240;
+                b[i + 1] = 240;
+                b[i + 2] = 240;
+            }
+        }
+        let pct = tile_diff_pct(&a, &b, 64, 64, 4, 4);
+        assert!((pct - 6.25).abs() < 0.1, "{pct}");
+        assert_eq!(tile_diff_pct(&a, &a, 64, 64, 4, 4), 0.0);
+    }
+
+    #[test]
+    fn drop_furigana_filters_narrow_kana_beside_main_column() {
+        let main_col = OLine::new("漢字表記", 100.0, 20.0, 32.0, 140.0);
+        let furigana = OLine::new("かんじ", 134.0, 24.0, 12.0, 70.0);
+        let other = OLine::new("普通のセリフ", 40.0, 20.0, 30.0, 140.0);
+        let out = drop_furigana(vec![main_col, furigana, other]);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|l| l.text != "かんじ"));
     }
 }
