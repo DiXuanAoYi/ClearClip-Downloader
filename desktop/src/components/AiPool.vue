@@ -33,9 +33,21 @@ const addable = computed(() => presets.value.filter((p) => !ai.value.pool.some((
 const presetOf = (e: PoolEntry) => presets.value.find((p) => p.id === e.preset)
 // 机器翻译服务（Google / 微软 / DeepL / DeepLX / 百度 / 有道 / 彩云 / 小牛）：不是对话模型，没有“模型名”，只用于翻译
 const MT_KINDS = ['google', 'microsoft', 'deepl', 'deeplx', 'baidu', 'youdao', 'caiyun', 'niutrans', 'tencent', 'aliyun', 'volcano']
+const PROTOCOLS = [
+  { v: '', l: 'OpenAI Chat（/chat/completions）' },
+  { v: 'openai_responses', l: 'OpenAI Responses（/responses）' },
+  { v: 'anthropic', l: 'Anthropic Messages（/messages）' },
+  { v: 'gemini', l: 'Google Gemini 原生（:generateContent）' },
+]
 const isMt = (e: PoolEntry) => MT_KINDS.includes(e.kind)
 const baseLabel = (e: PoolEntry) => (!isMt(e) ? '接口地址' : e.kind === 'deeplx' ? '接口地址（完整，必填）' : '接口地址（留空 = 官方）')
-const basePlaceholder = (e: PoolEntry) => (e.kind === 'deeplx' ? 'http://127.0.0.1:1188/translate' : isMt(e) ? '官方地址' : '')
+const basePlaceholder = (e: PoolEntry) => {
+  if (e.kind === 'deeplx') return 'http://127.0.0.1:1188/translate'
+  if (isMt(e)) return '官方地址'
+  if (e.kind === 'anthropic') return 'https://api.anthropic.com/v1'
+  if (e.kind === 'gemini') return 'https://generativelanguage.googleapis.com/v1beta'
+  return 'https://api.openai.com/v1'
+}
 const chatPresets = computed(() => addable.value.filter((p) => !MT_KINDS.includes(p.kind)))
 const mtPresets = computed(() => addable.value.filter((p) => MT_KINDS.includes(p.kind)))
 
@@ -88,7 +100,7 @@ async function detectModels(e: PoolEntry, key: string | null, auto: boolean) {
   if (detecting.value[e.id]) return
   detecting.value[e.id] = true
   try {
-    const list = await api.aiProbeModels(e.id, e.baseUrl, key)
+    const list = await api.aiProbeModels(e.id, e.baseUrl, key, e.kind)
     const chat = list.filter((m) => m.caps.includes('chat'))
     const ids = (chat.length ? chat : list).map((m) => m.id)
     modelOpts.value[e.id] = ids
@@ -147,7 +159,7 @@ async function openProbe(e: PoolEntry) {
   probe.value = { e, rows: [], q: '', cap: '', loading: true, error: '', ms: 0 }
   const t0 = Date.now()
   try {
-    const list = await api.aiProbeModels(e.id, e.baseUrl, keys.value[e.id] || null)
+    const list = await api.aiProbeModels(e.id, e.baseUrl, keys.value[e.id] || null, e.kind)
     probe.value.rows = list.map((m) => ({ ...m, picked: m.id === e.model }))
     probe.value.ms = Date.now() - t0
   } catch (err) {
@@ -161,7 +173,7 @@ async function testRow(r: ProbeRow) {
   if (!p) return
   r.testing = true
   try {
-    r.res = await api.aiProbeTest(p.e.id, p.e.baseUrl, keys.value[p.e.id] || null, r.id, r.caps.includes('vision'))
+    r.res = await api.aiProbeTest(p.e.id, p.e.baseUrl, keys.value[p.e.id] || null, r.id, r.caps.includes('vision'), p.e.kind)
   } catch (err) {
     r.res = { ok: false, ms: 0, text: errorText(err), vision: null }
   } finally {
@@ -229,6 +241,12 @@ function state(e: PoolEntry): { text: string; cls: string } {
       <small v-if="status[e.id]?.lastError" class="err">最近错误：{{ status[e.id].lastError }}</small>
       <small v-if="isMt(e)" class="mute mtnote">机器翻译服务：只用于翻译字幕 / 网页 / 文件 / 屏幕，不能做摘要和问答；不支持术语库和 AI 专家（要术语一致时把对话模型排在它前面）。</small>
       <div class="grid">
+        <div v-if="!isMt(e)" class="field">
+          <label>接口协议</label>
+          <el-select v-model="e.kind" size="small">
+            <el-option v-for="p in PROTOCOLS" :key="p.v" :value="p.v" :label="p.l" />
+          </el-select>
+        </div>
         <div class="field">
           <label>{{ baseLabel(e) }}</label>
           <el-input v-model="e.baseUrl" size="small" class="mono" :placeholder="basePlaceholder(e)" />
@@ -330,7 +348,7 @@ function state(e: PoolEntry): { text: string; cls: string } {
           <el-dropdown-menu>
             <el-dropdown-item v-for="p in chatPresets" :key="p.id" :command="p.id">{{ p.name }}<span v-if="p.free" class="tag">有免费额度</span><span v-if="p.local" class="tag">本机</span></el-dropdown-item>
             <el-dropdown-item v-for="(p, i) in mtPresets" :key="p.id" :command="p.id" :divided="i === 0">{{ p.name }}<span class="tag">机器翻译</span><span v-if="p.free" class="tag">有免费额度</span></el-dropdown-item>
-            <el-dropdown-item command="custom" divided>自定义（兼容 OpenAI 的接口）</el-dropdown-item>
+            <el-dropdown-item command="custom" divided>自定义服务（OpenAI / Responses / Anthropic / Gemini）</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>

@@ -115,7 +115,7 @@ pub fn parse_models(body: &str) -> Vec<ModelInfo> {
     out
 }
 
-fn endpoint(st: &AppState, base: &str, key: Option<String>) -> AppResult<Endpoint> {
+fn endpoint(st: &AppState, base: &str, key: Option<String>, protocol: ai::Protocol) -> AppResult<Endpoint> {
     let base = base.trim().trim_end_matches('/').to_string();
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(AppError::invalid("请先填写接口地址（以 http:// 或 https:// 开头）。"));
@@ -126,7 +126,7 @@ fn endpoint(st: &AppState, base: &str, key: Option<String>) -> AppResult<Endpoin
     }
     let settings = st.settings();
     let client = st.net.clients_for(&settings.network, &base)?.download;
-    Ok(Endpoint { base, key, client, retry_ms: 500, attempts: 1, cands: vec![], pool: None })
+    Ok(Endpoint { base, key, client, retry_ms: 500, attempts: 1, protocol, cands: vec![], pool: None })
 }
 
 fn resolve_key(st: &AppState, entry_id: &str, typed: Option<String>) -> Option<String> {
@@ -135,12 +135,23 @@ fn resolve_key(st: &AppState, entry_id: &str, typed: Option<String>) -> Option<S
 
 /// 读取服务的模型列表。`api_key` 留空时用这个条目已保存的密钥。
 #[tauri::command]
-pub async fn ai_probe_models(state: St<'_>, entry_id: Option<String>, base_url: String, api_key: Option<String>) -> AppResult<Vec<ModelInfo>> {
+pub async fn ai_probe_models(
+    state: St<'_>,
+    entry_id: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+    kind: Option<String>,
+) -> AppResult<Vec<ModelInfo>> {
     let key = resolve_key(&state, entry_id.as_deref().unwrap_or(""), api_key);
-    let ep = endpoint(&state, &base_url, key)?;
-    let mut req = ep.client.get(format!("{}/models", ep.base)).timeout(Duration::from_secs(20));
+    let protocol = ai::Protocol::parse(kind.as_deref().unwrap_or(""));
+    let ep = endpoint(&state, &base_url, key, protocol)?;
+    let mut req = ep.client.get(format!("{}/models", ep.base)).header("User-Agent", ai::AI_UA).timeout(Duration::from_secs(20));
     if let Some(k) = &ep.key {
-        req = req.header("Authorization", format!("Bearer {k}")).header("x-goog-api-key", k.as_str());
+        req = match protocol {
+            ai::Protocol::Anthropic => req.header("x-api-key", k.as_str()).header("anthropic-version", ai::ANTHROPIC_VERSION),
+            ai::Protocol::Gemini => req.header("x-goog-api-key", k.as_str()),
+            ai::Protocol::OpenAiChat | ai::Protocol::OpenAiResponses => req.header("Authorization", format!("Bearer {k}")).header("x-goog-api-key", k.as_str()),
+        };
     }
     let resp = req.send().await.map_err(|e| AppError::new(ErrorKind::Network, format!("无法连接接口：{e}")))?;
     let status = resp.status().as_u16();
@@ -170,9 +181,11 @@ pub async fn ai_probe_test(
     api_key: Option<String>,
     model: String,
     check_vision: Option<bool>,
+    kind: Option<String>,
 ) -> AppResult<ProbeResult> {
     let key = resolve_key(&state, entry_id.as_deref().unwrap_or(""), api_key);
-    let ep = endpoint(&state, &base_url, key)?;
+    let protocol = ai::Protocol::parse(kind.as_deref().unwrap_or(""));
+    let ep = endpoint(&state, &base_url, key, protocol)?;
     let started = Instant::now();
     let r = ai::chat(&ep, model.trim(), "You are a connectivity test. Answer with the single word: OK", "ping").await;
     let ms = started.elapsed().as_millis() as u64;

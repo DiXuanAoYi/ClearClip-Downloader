@@ -1012,7 +1012,9 @@ pub struct PoolEntry {
     pub name: String,
     pub base_url: String,
     pub model: String,
-    /// 服务类型：空 / `openai` = 兼容 OpenAI 的对话模型；`google` / `microsoft` / `deepl` / `deeplx` = 机器翻译服务（只用于翻译）。
+    /// 服务类型：空 / `openai` = OpenAI Chat Completions；`openai_responses` = OpenAI Responses API；
+    /// `anthropic` = Anthropic Messages API；`gemini` = Google Gemini 原生 API；
+    /// `google` / `microsoft` / `deepl` / `deeplx` 等 = 机器翻译服务（只用于翻译）。
     /// 机器翻译服务里，`model` 不是模型名：微软填 Azure 资源所在区域（如 eastasia），其余留空。
     pub kind: String,
     /// 语音转文字模型；填了并且“适用任务”里勾了 stt，才会参与云端字幕识别的轮换
@@ -1217,7 +1219,8 @@ impl AiSettings {
             e.model = e.model.trim().to_string();
             e.name = e.name.trim().chars().filter(|c| !c.is_control()).take(40).collect();
             e.preset = e.preset.trim().to_string();
-            e.kind = if crate::mt::Kind::parse(e.kind.trim()).is_mt() { e.kind.trim().to_string() } else { String::new() };
+            let k = e.kind.trim();
+            e.kind = if crate::mt::Kind::parse(k).is_mt() || matches!(k, "openai_responses" | "anthropic" | "gemini") { k.to_string() } else { String::new() };
             e.tasks.retain(|t| matches!(t.as_str(), "translate" | "summary" | "chat" | "edit" | "stt"));
             e.stt_model = e.stt_model.trim().to_string();
             e.tasks.dedup();

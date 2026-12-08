@@ -626,7 +626,7 @@ export interface CommunityGlossary {
 export interface PoolEntry {
   id: string
   preset: string
-  /** '' / openai = 对话模型；google / microsoft / deepl / deeplx = 机器翻译 */
+  /** '' / openai = OpenAI Chat；openai_responses / anthropic / gemini = 对应标准对话协议；google / microsoft / deepl / deeplx 等 = 机器翻译 */
   kind: string
   name: string
   baseUrl: string

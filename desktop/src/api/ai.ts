@@ -26,9 +26,10 @@ export const aiApi = {
   aiPoolPresets: () => invoke<PoolPreset[]>('ai_pool_presets'),
   aiPoolReset: (id: string) => invoke<void>('ai_pool_reset', { id }),
   aiPoolTest: (id: string) => invoke<string>('ai_pool_test', { id }),
-  aiProbeModels: (entryId: string, baseUrl: string, apiKey: string | null) => invoke<ModelInfo[]>('ai_probe_models', { entryId, baseUrl, apiKey }),
-  aiProbeTest: (entryId: string, baseUrl: string, apiKey: string | null, model: string, checkVision: boolean) =>
-    invoke<ProbeResult>('ai_probe_test', { entryId, baseUrl, apiKey, model, checkVision }),
+  aiProbeModels: (entryId: string, baseUrl: string, apiKey: string | null, kind?: string | null) =>
+    invoke<ModelInfo[]>('ai_probe_models', { entryId, baseUrl, apiKey, kind: kind || null }),
+  aiProbeTest: (entryId: string, baseUrl: string, apiKey: string | null, model: string, checkVision: boolean, kind?: string | null) =>
+    invoke<ProbeResult>('ai_probe_test', { entryId, baseUrl, apiKey, model, checkVision, kind: kind || null }),
   aiPoolCopyKey: (from: string, to: string) => invoke<void>('ai_pool_copy_key', { from, to }),
   glossaryState: () => invoke<GlossaryData>('glossary_state'),
   glossarySave: (glossary: Glossary) => invoke<Glossary>('glossary_save', { glossary }),
