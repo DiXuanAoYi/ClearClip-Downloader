@@ -312,6 +312,11 @@ mod win {
             return None;
         }
         let own = exe == own_exe() || crate::writeassist::is_own_window(hwnd);
+        // 焦点在本程序窗口、已排除程序或已被浏览器扩展接管时，绝不调用跨线程 UIA 查询，
+        // 否则对本进程 WebView2 窗口调用 GetFocusedElement() 极易触发 WM_GETOBJECT 死锁导致主程序卡死。
+        if own || cfg.app_off(&exe) || ext_covers(&exe, now()) {
+            return None;
+        }
         let el = unsafe { auto.GetFocusedElement() }.ok()?;
         let ct = unsafe { el.CurrentControlType() }.ok()?;
         let mut kind = if ct == UIA_EditControlTypeId {

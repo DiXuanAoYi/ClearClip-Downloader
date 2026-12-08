@@ -70,6 +70,9 @@ pub(crate) fn probe_selection_fast() -> Copied {
 pub(crate) fn activate_window(hwnd: isize) -> bool {
     sys::activate(hwnd)
 }
+/// 剪贴板二进制快照：支持在模拟 Ctrl+C 取词前完整备份图片/HTML/文字，取词后无损还原。
+pub(crate) use sys::ClipboardSnapshot;
+
 /// 从全局划词浮窗直接把已有文本送入写作窗。
 pub(crate) fn open_with_text(app: &AppHandle, text: String, hwnd: isize, exe: String) {
     if app.try_state::<Arc<AppState>>().is_some_and(|st| crate::security::status(&st).locked) {
@@ -77,7 +80,9 @@ pub(crate) fn open_with_text(app: &AppHandle, text: String, hwnd: isize, exe: St
     }
     *lock(&TARGET) = if hwnd != 0 { Some(Target { hwnd, old_text: None }) } else { None };
     *lock(&PENDING) = Some(Pending { text, from_selection: true, app: exe, can_replace: hwnd != 0, note: String::new() });
-    show_window(app);
+    let app = app.clone();
+    // 在后台阻塞线程创建/唤醒写作窗，避免从划词浮窗同步 IPC 触发 WebView2 主线程死锁。
+    tauri::async_runtime::spawn_blocking(move || show_window(&app));
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -121,7 +126,6 @@ pub fn hotkey(app: &AppHandle) {
 
 /// 点浮标：和快捷键同一条路，只是目标窗口以浮标出现时记下的为准。
 pub fn badge_click(app: &AppHandle) {
-    crate::writebadge::hide(app);
     open(app, true);
 }
 
@@ -131,6 +135,10 @@ fn open(app: &AppHandle, from_badge: bool) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if from_badge {
+            // 放到后台线程销毁浮标自身，避免在浮标 WebView2 同步 IPC 回调内自毁导致卡死。
+            crate::writebadge::hide(&app);
+        }
         let pending = capture(&app, from_badge);
         *lock(&PENDING) = Some(pending);
         show_window(&app);
@@ -149,28 +157,24 @@ fn capture(app: &AppHandle, from_badge: bool) -> Pending {
     if cfg.app_off(&exe) {
         return Pending { note: "这个程序已在“不在这些程序里出现”列表里".into(), ..Default::default() };
     }
-    let old_text = app.clipboard().read_text().ok().filter(|t| !t.is_empty());
+    let _guard = crate::clipboard::suppress_watcher();
+    let snap = sys::ClipboardSnapshot::capture();
+    let old_text = snap.text_preview().map(str::to_string).or_else(|| app.clipboard().read_text().ok().filter(|t| !t.is_empty()));
     let mut target = Target { hwnd, old_text: old_text.clone() };
     let mut p = Pending { app: exe, can_replace: hwnd != 0, ..Default::default() };
-    match sys::copy_selection() {
+    let copied = if snap.can_probe() { sys::copy_selection() } else { Copied::Skipped };
+    match copied {
         Copied::Text(t) => {
             p.text = clean_selection(&t);
             p.from_selection = !p.text.is_empty();
-            // 取词时把原来的剪贴板放回去
-            match &old_text {
-                Some(o) => {
-                    let _ = app.clipboard().write_text(o.clone());
-                }
-                None => {
-                    let _ = app.clipboard().clear();
-                }
-            }
+            // 取词后完整还原原来的剪贴板（含图片、HTML 或纯文本）
+            snap.restore();
         }
         Copied::Nothing => {
             p.note = "没有选中文字".into();
         }
         Copied::Skipped => {
-            p.note = "剪贴板里是图片或文件，为避免覆盖没有自动取词。下一步：先选中文字再按快捷键，或直接粘贴在下面".into();
+            p.note = "剪贴板里是文件或超大图片，为避免覆盖没有自动取词。下一步：先选中文字再按快捷键，或直接粘贴在下面".into();
             target.old_text = None;
         }
         Copied::Unsupported => {
@@ -456,14 +460,18 @@ pub fn write_apply(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text:
 #[tauri::command]
 pub fn write_close(app: AppHandle) {
     *lock(&TARGET) = None;
-    close(&app);
+    // 放到后台线程销毁窗口，避免写作窗在同步 IPC 回调中自毁 WebView2 导致卡死。
+    tauri::async_runtime::spawn_blocking(move || close(&app));
 }
 
-/// 撤销刚才的写回：切回原窗口按 Ctrl+Z。
+/// 撤销刚才的写回：切回原窗口按 Ctrl+Z（放到阻塞线程，避免阻塞 Tauri 主线程）。
 #[tauri::command]
-pub fn write_undo() -> bool {
+pub async fn write_undo() -> bool {
     let h = std::mem::take(&mut *lock(&APPLIED));
-    h != 0 && sys::undo(h)
+    if h == 0 {
+        return false;
+    }
+    tauri::async_runtime::spawn_blocking(move || sys::undo(h)).await.unwrap_or(false)
 }
 
 /// 窗口固定在最前 / 取消；顺便记住。
@@ -533,12 +541,23 @@ pub enum Copied {
     Unsupported,
 }
 
+/// 单次剪贴板二进制快照的最大内存预算（32 MiB），防止超大未压缩位图撑爆内存。
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+
+fn snapshot_fits_budget(used: usize, next: usize) -> bool {
+    used.checked_add(next).is_some_and(|total| total <= MAX_SNAPSHOT_BYTES)
+}
+
 #[cfg(windows)]
 mod sys {
-    use super::Copied;
+    use super::{snapshot_fits_budget, Copied};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::DataExchange::{GetClipboardSequenceNumber, IsClipboardFormatAvailable};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+        SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -550,6 +569,164 @@ mod sys {
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
     const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+
+    /// Windows 剪贴板二进制快照：完整保存纯文本、HTML 与图片（PNG / DIBV5 / DIB），
+    /// 让划词探测在剪贴板当前是截图时也能正常工作，并在取词结束后无损还原原截图。
+    #[derive(Default)]
+    pub struct ClipboardSnapshot {
+        formats: Vec<(u32, Vec<u8>)>,
+        text: Option<String>,
+        has_files: bool,
+        unreadable_or_too_large: bool,
+    }
+
+    fn register_format(name: &str) -> Option<u32> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let id = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
+        if id != 0 {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    unsafe fn open_clipboard_retry() -> bool {
+        for _ in 0..10 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        false
+    }
+
+    impl ClipboardSnapshot {
+        pub fn capture() -> Self {
+            let mut snap = Self::default();
+            let fmt_html = register_format("HTML Format");
+            let fmt_png = register_format("PNG");
+            unsafe {
+                if !open_clipboard_retry() {
+                    // 剪贴板被其他程序长期占用时，若有图片/文件则保守跳过，避免误覆盖
+                    if clip_has(CF_HDROP) || clip_has(CF_BITMAP) || clip_has(CF_DIB) || clip_has(CF_DIBV5) {
+                        snap.unreadable_or_too_large = true;
+                    }
+                    return snap;
+                }
+                if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+                    snap.has_files = true;
+                    CloseClipboard();
+                    return snap;
+                }
+                let has_image = IsClipboardFormatAvailable(CF_BITMAP) != 0
+                    || IsClipboardFormatAvailable(CF_DIB) != 0
+                    || IsClipboardFormatAvailable(CF_DIBV5) != 0
+                    || fmt_png.is_some_and(|f| IsClipboardFormatAvailable(f) != 0);
+
+                let mut used_bytes = 0usize;
+                let mut captured_image = false;
+                let mut capture_fmt = |fmt: u32, is_img: bool| {
+                    if snap.unreadable_or_too_large {
+                        return false;
+                    }
+                    let h = GetClipboardData(fmt);
+                    if h.is_null() {
+                        return false;
+                    }
+                    let size = GlobalSize(h);
+                    if size == 0 {
+                        return false;
+                    }
+                    if !snapshot_fits_budget(used_bytes, size) {
+                        snap.unreadable_or_too_large = true;
+                        return false;
+                    }
+                    let ptr = GlobalLock(h) as *const u8;
+                    if ptr.is_null() {
+                        return false;
+                    }
+                    let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+                    GlobalUnlock(h);
+                    if fmt == CF_UNICODETEXT && bytes.len() >= 2 {
+                        let u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+                        if !u16s.is_empty() {
+                            snap.text = Some(String::from_utf16_lossy(&u16s));
+                        }
+                    }
+                    used_bytes += bytes.len();
+                    snap.formats.push((fmt, bytes));
+                    if is_img {
+                        captured_image = true;
+                    }
+                    true
+                };
+
+                if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+                    capture_fmt(CF_UNICODETEXT, false);
+                }
+                if let Some(f) = fmt_html {
+                    if IsClipboardFormatAvailable(f) != 0 {
+                        capture_fmt(f, false);
+                    }
+                }
+                if let Some(f) = fmt_png {
+                    if IsClipboardFormatAvailable(f) != 0 {
+                        capture_fmt(f, true);
+                    }
+                }
+                // 优先保存 CF_DIBV5；若不存在再读取 CF_DIB（仅含 CF_BITMAP 时 Windows 会自动合成为 CF_DIB）
+                let got_dibv5 = IsClipboardFormatAvailable(CF_DIBV5) != 0 && capture_fmt(CF_DIBV5, true);
+                if !got_dibv5 && (IsClipboardFormatAvailable(CF_DIB) != 0 || IsClipboardFormatAvailable(CF_BITMAP) != 0) {
+                    capture_fmt(CF_DIB, true);
+                }
+
+                // 剪贴板明确含图片但完全未能备份出图片数据时，保守标记为不可探测，绝不覆盖用户原图
+                if has_image && !captured_image {
+                    snap.unreadable_or_too_large = true;
+                }
+                CloseClipboard();
+            }
+            snap
+        }
+
+        pub fn can_probe(&self) -> bool {
+            !self.has_files && !self.unreadable_or_too_large
+        }
+
+        pub fn text_preview(&self) -> Option<&str> {
+            self.text.as_deref()
+        }
+
+        pub fn restore(self) {
+            unsafe {
+                if !open_clipboard_retry() {
+                    return;
+                }
+                EmptyClipboard();
+                for (fmt, bytes) in self.formats {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+                    if hmem.is_null() {
+                        continue;
+                    }
+                    let dst = GlobalLock(hmem) as *mut u8;
+                    if dst.is_null() {
+                        GlobalFree(hmem);
+                        continue;
+                    }
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                    GlobalUnlock(hmem);
+                    if SetClipboardData(fmt, hmem as _).is_null() {
+                        GlobalFree(hmem);
+                    }
+                }
+                CloseClipboard();
+            }
+        }
+    }
 
     pub fn foreground() -> (isize, String) {
         unsafe {
@@ -621,8 +798,9 @@ mod sys {
     }
 
     /// 模拟 Ctrl+C 取选中的文字；用剪贴板序号判断有没有复制成功。
+    /// 调用方已通过 `ClipboardSnapshot` 备份图片/HTML/文字，此处仅保护文件列表 `CF_HDROP`。
     pub fn copy_selection() -> Copied {
-        if clip_has(CF_HDROP) || clip_has(CF_BITMAP) || clip_has(CF_DIB) {
+        if clip_has(CF_HDROP) {
             return Copied::Skipped;
         }
         wait_modifiers_up();
@@ -646,11 +824,11 @@ mod sys {
     }
 
     /// 供全局划词浮窗使用的快速选区探测：
-    /// 1. 剪贴板里有图片或文件时直接跳过，绝不覆盖用户数据；
+    /// 1. 仅拒绝 `CF_HDROP`（文件列表）；图片剪贴板由调用方通过 `ClipboardSnapshot` 完整备份与无损还原；
     /// 2. 最多等 120ms 让 Shift 等按键稳定，发一次 Ctrl+C，靠 `GetClipboardSequenceNumber` 变化判断是否有真正选区；
     /// 3. 明确拒绝 `CF_HDROP`（文件列表），只读取 `CF_UNICODETEXT`。
     pub fn probe_selection_fast() -> Copied {
-        if clip_has(CF_HDROP) || clip_has(CF_BITMAP) || clip_has(CF_DIB) {
+        if clip_has(CF_HDROP) {
             return Copied::Skipped;
         }
         let t0 = Instant::now();
@@ -681,30 +859,25 @@ mod sys {
     }
 
     fn read_unicode() -> Option<String> {
-        use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-        use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
         unsafe {
-            for _ in 0..10 {
-                if OpenClipboard(std::ptr::null_mut()) != 0 {
-                    let h = GetClipboardData(CF_UNICODETEXT);
-                    let mut out = None;
-                    if !h.is_null() {
-                        let p = GlobalLock(h) as *const u16;
-                        if !p.is_null() {
-                            let mut n = 0;
-                            while *p.add(n) != 0 && n < 1_000_000 {
-                                n += 1;
-                            }
-                            out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
-                            GlobalUnlock(h);
-                        }
-                    }
-                    CloseClipboard();
-                    return out;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            if !open_clipboard_retry() {
+                return None;
             }
-            None
+            let h = GetClipboardData(CF_UNICODETEXT);
+            let mut out = None;
+            if !h.is_null() {
+                let p = GlobalLock(h) as *const u16;
+                if !p.is_null() {
+                    let mut n = 0;
+                    while *p.add(n) != 0 && n < 1_000_000 {
+                        n += 1;
+                    }
+                    out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                    GlobalUnlock(h);
+                }
+            }
+            CloseClipboard();
+            out
         }
     }
 
@@ -763,6 +936,24 @@ mod sys {
 mod sys {
     use super::Copied;
     pub const SUPPORTED: bool = false;
+
+    #[derive(Default)]
+    pub struct ClipboardSnapshot;
+
+    #[allow(dead_code)]
+    impl ClipboardSnapshot {
+        pub fn capture() -> Self {
+            Self
+        }
+        pub fn can_probe(&self) -> bool {
+            true
+        }
+        pub fn text_preview(&self) -> Option<&str> {
+            None
+        }
+        pub fn restore(self) {}
+    }
+
     pub fn foreground() -> (isize, String) {
         (0, String::new())
     }
@@ -803,6 +994,14 @@ mod tests {
         assert_eq!(clean_selection("你好\r\n"), "你好");
         assert_eq!(clean_selection(" \r\n "), "");
         assert_eq!(clean_selection("  keep indent"), "  keep indent");
+    }
+
+    #[test]
+    fn snapshot_budget_guards_large_images() {
+        assert!(snapshot_fits_budget(0, 1024));
+        assert!(snapshot_fits_budget(10 * 1024 * 1024, 22 * 1024 * 1024));
+        assert!(!snapshot_fits_budget(10 * 1024 * 1024, 23 * 1024 * 1024));
+        assert!(!snapshot_fits_budget(usize::MAX, 1));
     }
 
     #[test]

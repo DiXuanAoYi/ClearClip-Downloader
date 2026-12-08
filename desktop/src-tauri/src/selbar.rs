@@ -330,19 +330,16 @@ fn hotkey_with_action(app: &AppHandle, action_id: &str) {
     tauri::async_runtime::spawn_blocking(move || {
         let (hwnd, exe) = crate::writeassist::foreground();
         let _guard = crate::clipboard::suppress_watcher();
-        let prev = app.clipboard().read_text().ok();
-        let raw = match crate::writeassist::copy_selection_now() {
+        let snap = crate::writeassist::ClipboardSnapshot::capture();
+        let prev = snap.text_preview().map(str::to_string).or_else(|| app.clipboard().read_text().ok());
+        let copied = if snap.can_probe() { crate::writeassist::copy_selection_now() } else { Copied::Skipped };
+        let raw = match copied {
             Copied::Text(t) => {
                 let cleaned = clean_copy_text(&t);
-                match prev {
-                    Some(old) => {
-                        ignore_clipboard(&app, &old);
-                        let _ = app.clipboard().write_text(old);
-                    }
-                    None => {
-                        let _ = app.clipboard().clear();
-                    }
+                if let Some(old) = snap.text_preview() {
+                    ignore_clipboard(&app, old);
                 }
+                snap.restore();
                 cleaned
             }
             _ => prev.map(|t| clean_copy_text(&t)).unwrap_or_default(),
@@ -462,21 +459,30 @@ fn resolve_text(app: &AppHandle, keep_in_clipboard: bool) -> (String, isize, Str
         return (cached, hwnd, exe);
     }
     let _guard = crate::clipboard::suppress_watcher();
-    let prev = if keep_in_clipboard { None } else { app.clipboard().read_text().ok() };
+    let snap = if keep_in_clipboard { None } else { Some(crate::writeassist::ClipboardSnapshot::capture()) };
     if hwnd != 0 {
         crate::writeassist::activate_window(hwnd);
     }
-    let got = match crate::writeassist::copy_selection_now() {
-        Copied::Text(t) => clean_copy_text(&t),
-        _ => String::new(),
+    let can_probe = snap.as_ref().is_none_or(|s| s.can_probe());
+    let got = if can_probe {
+        match crate::writeassist::copy_selection_now() {
+            Copied::Text(t) => clean_copy_text(&t),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
     };
     if keep_in_clipboard {
         if !got.is_empty() {
             ignore_clipboard(app, &got);
         }
-    } else if let Some(old) = prev {
-        ignore_clipboard(app, &old);
-        let _ = app.clipboard().write_text(old);
+    } else if let Some(s) = snap {
+        if !got.is_empty() {
+            if let Some(old) = s.text_preview() {
+                ignore_clipboard(app, old);
+            }
+            s.restore();
+        }
     }
     if !got.is_empty() {
         let mut s = lock(&STATE);
@@ -615,13 +621,13 @@ pub fn selbar_replace(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, te
 
 /// 结果卡片写回后的撤销（复用写作窗撤销逻辑）。
 #[tauri::command]
-pub fn selbar_undo() -> bool {
-    crate::writeassist::write_undo()
+pub async fn selbar_undo() -> bool {
+    crate::writeassist::write_undo().await
 }
 
 /// 结果卡片“在写作窗继续”：把当前文本交给清影写作窗继续多轮修改。
 #[tauri::command]
-pub fn selbar_continue(app: AppHandle, text: String) -> AppResult<bool> {
+pub async fn selbar_continue(app: AppHandle, text: String) -> AppResult<bool> {
     let (raw, hwnd, exe) = {
         let s = lock(&STATE);
         let p = s.payload.clone().unwrap_or_default();
@@ -1255,23 +1261,19 @@ mod win {
                             continue;
                         }
                         let _guard = crate::clipboard::suppress_watcher();
-                        let prev = app.clipboard().read_text().ok();
-                        match crate::writeassist::probe_selection_fast() {
+                        let snap = crate::writeassist::ClipboardSnapshot::capture();
+                        let probed = if snap.can_probe() { crate::writeassist::probe_selection_fast() } else { Copied::Skipped };
+                        match probed {
                             Copied::Text(t) => {
                                 raw = clean_copy_text(&t);
                                 source = "剪贴板";
-                                match prev {
-                                    Some(old) => {
-                                        ignore_clipboard(&app, &old);
-                                        let _ = app.clipboard().write_text(old);
-                                    }
-                                    None => {
-                                        let _ = app.clipboard().clear();
-                                    }
+                                if let Some(old) = snap.text_preview() {
+                                    ignore_clipboard(&app, old);
                                 }
+                                snap.restore();
                             }
                             Copied::Skipped => {
-                                log::info!("全局划词：未弹出（{exe}，原因：剪贴板含图片或文件，已保护跳过）");
+                                log::info!("全局划词：未弹出（{exe}，原因：剪贴板含文件或超大图片，已保护跳过）");
                                 continue;
                             }
                             Copied::Nothing | Copied::Unsupported => {

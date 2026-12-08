@@ -118,7 +118,7 @@ fn pins() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
 
 /// 把译图钉成一个置顶小窗。`x/y/w/h` 是截图窗口里的 CSS 像素。
 #[tauri::command]
-pub fn shot_pin(app: AppHandle, data_url: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+pub async fn shot_pin(app: AppHandle, data_url: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
     use tauri::{PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
     if !data_url.starts_with("data:image/") || data_url.len() > 40_000_000 {
         return Err("图片不对".into());
@@ -133,22 +133,27 @@ pub fn shot_pin(app: AppHandle, data_url: String, x: f64, y: f64, w: f64, h: f64
     let label = format!("shotpin{}", PIN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     pins().push((label.clone(), data_url));
     let protected = app.try_state::<Arc<AppState>>().is_some_and(|st| st.settings_raw().security.content_protection);
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html#shotpin".into()))
-        .title("清影译图")
-        .decorations(false)
-        .shadow(true)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible(false)
-        .content_protected(protected)
-        .build()
-        .map_err(|e| e.to_string())?;
-    crate::winframe::guard(&win);
-    let _ = win.set_position(PhysicalPosition::new(ox + (x * k) as i32, oy + (y * k) as i32));
-    let _ = win.set_size(PhysicalSize::new((w * k).max(60.0) as u32, (h * k).max(40.0) as u32));
-    let _ = win.show();
-    Ok(())
+    // 在后台阻塞线程创建 WebView2 窗口，避免在 Tauri 主线程同步 build() 死锁。
+    tauri::async_runtime::spawn_blocking(move || {
+        let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html#shotpin".into()))
+            .title("清影译图")
+            .decorations(false)
+            .shadow(true)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .content_protected(protected)
+            .build()
+            .map_err(|e| e.to_string())?;
+        crate::winframe::guard(&win);
+        let _ = win.set_position(PhysicalPosition::new(ox + (x * k) as i32, oy + (y * k) as i32));
+        let _ = win.set_size(PhysicalSize::new((w * k).max(60.0) as u32, (h * k).max(40.0) as u32));
+        let _ = win.show();
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("创建译图窗口失败：{e}"))?
 }
 
 #[tauri::command]
@@ -161,7 +166,10 @@ pub fn shot_pin_take(window: tauri::WebviewWindow) -> Option<String> {
 
 #[tauri::command]
 pub fn shot_pin_close(window: tauri::WebviewWindow) {
-    let _ = window.destroy();
+    // 延迟到后台线程销毁自身窗口，避免同步 IPC 回调中自毁 WebView2 触发消息循环重入卡死。
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = window.destroy();
+    });
 }
 
 // ---------- 对比服务 ----------

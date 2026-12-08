@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 【修复：程序偶发卡死】修复三处 Windows WebView2 / UIA 死锁隐患：(1) 写作浮标线程在焦点位于清影自身窗口、已排除程序或扩展接管程序时提前返回，不再跨线程对自身 WebView2 调用 `GetFocusedElement()`；(2) `selbar_continue`、`shot_pin`、`open_login` 及 `open_with_text` 改为在后台阻塞线程创建 WebView2 窗口，不再在 Tauri 主线程同步 `build()`；(3) `write_undo` / `selbar_undo` 改为异步执行，`write_badge_click` / `write_close` / `shot_pin_close` 延迟销毁自身窗口避免同步 IPC 重入。**未验证**：本地无 MSVC 链接器，Rust 代码靠 CI 编译与单测验证，需在真实 Windows 环境实测验证。
+- 【修复：剪贴板含图片时全局划词失效】新增 Windows 剪贴板二进制快照（支持无损备份与还原纯文本、`HTML Format`、`PNG`、`CF_DIBV5` 与 `CF_DIB`/`CF_BITMAP`，单次上限 32 MiB，文件列表 `CF_HDROP` 仍保护跳过）；剪贴板当前为截图/图片时，全局划词浮窗与写作取词可正常弹出并在取词后完整还原原图。**未验证**：本地无 MSVC 链接器，剪贴板预算逻辑已加单元测试，真实 Windows 截图备份与还原需实机验证。
 - 【AI 接口协议补全】模型池的对话服务新增三种标准协议选择，现支持 **OpenAI Chat Completions (`/chat/completions`)**、**OpenAI Responses API (`/responses`，支持流式 SSE 与 JSON 响应及识图)**、**Anthropic Messages API (`/messages`，`x-api-key` + `anthropic-version`)** 与 **Google Gemini 原生接口 (`/models/...:generateContent`，`x-goog-api-key`)**；同时修正 AI 请求误复用视频下载器手机浏览器 `User-Agent` 的问题，统一发送 `ClearClip/<版本>`。**未验证**：本地无 MSVC 链接器，Rust 侧靠 CI 与模拟服务单元测试验证，尚未用真实第三方中转站密钥端到端实测。
 - 【划词浮窗 × 清影写作重构】统一两处的操作清单（共 17 个内置操作：翻译、解释、摘要、改写、扩写、缩短、润色、更简洁、语法检查、回答此问题、解释代码、释义、续写、回复、更礼貌、更有说服力、人设），内置与用户覆盖项分离保存并纳入设置备份还原；提示词拼装集中在 Rust 后端，支持 `{text}` / `{app}` / `{lang}` / `{clipboard}` 及中文别名占位符。
   - **划词浮窗升级**：一级条默认保持 5 项（复制 / 翻译 / 解释 / 摘要 / 写作）+「更多 ▾」（含搜索框、全部操作、朗读、摘录、历史回看与操作管理入口）；按内容类型（代码 / 疑问句 / 外语 / 中文长段）与来源程序（代码编辑器 / 聊天软件）智能推荐排序；翻译目标语言自动取反（中→英、外→中）；支持为任意操作绑定独立全局快捷键直达执行。

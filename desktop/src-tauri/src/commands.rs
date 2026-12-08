@@ -1125,7 +1125,7 @@ fn login_label(site: &str) -> String {
 /// 打开登录窗口。窗口内是网站官网，没有任何调用本程序的权限。
 /// 已知登录 Cookie 的网站会自动识别登录完成：保存账号、关闭窗口并通知前端。
 #[tauri::command]
-pub fn open_login(app: AppHandle, site: String, url: Option<String>, label: Option<String>) -> AppResult<()> {
+pub async fn open_login(app: AppHandle, site: String, url: Option<String>, label: Option<String>) -> AppResult<()> {
     let label_win = login_label(&site);
     if let Some(w) = app.get_webview_window(&label_win) {
         let _ = w.set_focus();
@@ -1134,11 +1134,19 @@ pub fn open_login(app: AppHandle, site: String, url: Option<String>, label: Opti
     let (name, target) = login_target(&site, url.as_deref())?;
     let auto = cookies::login_cookie_names(&site).is_some();
     let hint = if auto { "登录完成后会自动保存并关闭窗口" } else { "登录完成后回到清影点击“保存登录状态”" };
-    let win =
-        WebviewWindowBuilder::new(&app, label_win, WebviewUrl::External(target)).title(format!("登录{name}：{hint}")).inner_size(1100.0, 780.0).build()?;
-    if app.state::<Arc<AppState>>().settings_raw().security.content_protection {
-        let _ = win.set_content_protected(true);
-    }
+    let protected = app.state::<Arc<AppState>>().settings_raw().security.content_protection;
+    let title = format!("登录{name}：{hint}");
+    let app_build = app.clone();
+    // 在后台阻塞线程创建外部登录 WebView2 窗口，避免在主 UI 线程同步 build() 触发死锁。
+    tauri::async_runtime::spawn_blocking(move || {
+        let win = WebviewWindowBuilder::new(&app_build, label_win, WebviewUrl::External(target)).title(title).inner_size(1100.0, 780.0).build()?;
+        if protected {
+            let _ = win.set_content_protected(true);
+        }
+        Ok::<(), AppError>(())
+    })
+    .await
+    .map_err(|e| AppError::msg(format!("创建登录窗口失败：{e}")))??;
     if auto {
         let app = app.clone();
         tauri::async_runtime::spawn(async move { watch_login(app, site, label).await });
