@@ -20,6 +20,33 @@ use crate::{subtitle_tools, AppState};
 
 pub const KEY_CHAT: &str = "ai.api_key";
 pub const KEY_STT: &str = "stt.api_key";
+pub const AI_UA: &str = concat!("ClearClip/", env!("CARGO_PKG_VERSION"));
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// 对话接口协议：决定请求路径、鉴权头、请求体与响应解析方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Protocol {
+    /// 标准 OpenAI Chat Completions：`POST {base}/chat/completions`
+    #[default]
+    OpenAiChat,
+    /// OpenAI Responses API：`POST {base}/responses`（同时兼容 JSON 与 SSE 流式响应）
+    OpenAiResponses,
+    /// Anthropic Messages API：`POST {base}/messages`（`x-api-key` + `anthropic-version`）
+    Anthropic,
+    /// Google Gemini 原生 API：`POST {base}/models/{model}:generateContent`（`x-goog-api-key`）
+    Gemini,
+}
+
+impl Protocol {
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "openai_responses" => Protocol::OpenAiResponses,
+            "anthropic" => Protocol::Anthropic,
+            "gemini" => Protocol::Gemini,
+            _ => Protocol::OpenAiChat,
+        }
+    }
+}
 
 // ---------- 接口 ----------
 
@@ -31,6 +58,8 @@ pub struct Endpoint {
     pub retry_ms: u64,
     /// 单个服务内最多请求几次（模型池里有备选时只试 1 次，失败马上换下一家）
     pub attempts: u32,
+    /// 对话接口协议
+    pub protocol: Protocol,
     /// 模型池挑出的候选服务，按顺序尝试；空 = 只用上面的 base / key
     pub cands: Vec<Candidate>,
     pub pool: Option<Arc<AiPool>>,
@@ -46,11 +75,13 @@ pub struct Candidate {
     pub client: reqwest::Client,
     /// 机器翻译服务类型；`Chat` = 普通对话模型
     pub kind: crate::mt::Kind,
+    /// 对话接口协议（机器翻译服务忽略此字段）
+    pub protocol: Protocol,
 }
 
 impl Endpoint {
     pub fn single(base: String, key: Option<String>, client: reqwest::Client, retry_ms: u64) -> Endpoint {
-        Endpoint { base, key, client, retry_ms, attempts: 3, cands: vec![], pool: None }
+        Endpoint { base, key, client, retry_ms, attempts: 3, protocol: Protocol::OpenAiChat, cands: vec![], pool: None }
     }
 }
 
@@ -78,12 +109,14 @@ pub fn chat_endpoint_for(st: &AppState, settings: &Settings, task: Task) -> AppR
         model: String,
         key: Option<String>,
         kind: crate::mt::Kind,
+        protocol: Protocol,
     }
     let mut rows: Vec<Row> = Vec::new();
     let mut cands: Vec<ai_pool::Cand> = Vec::new();
     for e in &ai.pool {
         let key = st.vault.get(&ai_pool::key_name(&e.id)).filter(|k| !k.is_empty());
         let kind = crate::mt::Kind::parse(&e.kind);
+        let protocol = Protocol::parse(&e.kind);
         let usable = if kind.is_mt() {
             // 机器翻译：要密钥（DeepLX 自建的可以没有，但要有地址）
             if kind == crate::mt::Kind::DeepLX {
@@ -104,13 +137,22 @@ pub fn chat_endpoint_for(st: &AppState, settings: &Settings, task: Task) -> AppR
             model: e.model.clone(),
             key,
             kind,
+            protocol,
         });
     }
     if !ai.base_url.is_empty() && !ai.model.is_empty() {
         let key = st.vault.get(KEY_CHAT).filter(|k| !k.is_empty());
         let usable = key.is_some() || is_local_url(&ai.base_url);
         cands.push(ai_pool::Cand { id: "default".into(), priority: 500, daily_limit: 0, monthly_chars: 0, chars_used: 0, tasks: vec![], usable });
-        rows.push(Row { id: "default".into(), name: "默认".into(), base: ai.base_url.clone(), model: ai.model.clone(), key, kind: crate::mt::Kind::Chat });
+        rows.push(Row {
+            id: "default".into(),
+            name: "默认".into(),
+            base: ai.base_url.clone(),
+            model: ai.model.clone(),
+            key,
+            kind: crate::mt::Kind::Chat,
+            protocol: Protocol::OpenAiChat,
+        });
     }
     if ai.pool.is_empty() {
         // 没有用池：保持原来的行为和提示
@@ -138,7 +180,16 @@ pub fn chat_endpoint_for(st: &AppState, settings: &Settings, task: Task) -> AppR
         // 机器翻译服务用官方地址时 base 是空的，按官方域名选网络通道
         let host = if r.base.is_empty() { "https://api.deepl.com" } else { r.base.as_str() };
         let client = st.net.clients_for(&settings.network, host)?.download;
-        out.push(Candidate { id: r.id.clone(), name: r.name.clone(), base: r.base.clone(), key: r.key.clone(), model: r.model.clone(), client, kind: r.kind });
+        out.push(Candidate {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            base: r.base.clone(),
+            key: r.key.clone(),
+            model: r.model.clone(),
+            client,
+            kind: r.kind,
+            protocol: r.protocol,
+        });
     }
     let attempts = if out.len() == 1 { 3 } else { 1 };
     let first = &out[0];
@@ -148,6 +199,7 @@ pub fn chat_endpoint_for(st: &AppState, settings: &Settings, task: Task) -> AppR
         client: first.client.clone(),
         retry_ms: 2000,
         attempts,
+        protocol: first.protocol,
         cands: out,
         pool: Some(st.ai_pool.clone()),
     })
@@ -181,6 +233,7 @@ pub fn stt_pool_endpoint(st: &AppState, settings: &Settings) -> Option<Endpoint>
             model: e.stt_model.clone(),
             client: clients.download,
             kind: crate::mt::Kind::Chat,
+            protocol: Protocol::OpenAiChat,
         });
     }
     if cands.is_empty() {
@@ -200,6 +253,7 @@ pub fn stt_pool_endpoint(st: &AppState, settings: &Settings) -> Option<Endpoint>
             model: r.model.clone(),
             client: r.client.clone(),
             kind: crate::mt::Kind::Chat,
+            protocol: Protocol::OpenAiChat,
         });
     }
     let first = out.first()?;
@@ -209,6 +263,7 @@ pub fn stt_pool_endpoint(st: &AppState, settings: &Settings) -> Option<Endpoint>
         client: first.client.clone(),
         retry_ms: 2000,
         attempts: 1,
+        protocol: Protocol::OpenAiChat,
         cands: out,
         pool: Some(st.ai_pool.clone()),
     })
@@ -228,6 +283,7 @@ pub async fn transcribe_rotating(ep: &Endpoint, model: &str, language: &str, fil
             client: c.client.clone(),
             retry_ms: ep.retry_ms,
             attempts: ep.attempts,
+            protocol: c.protocol,
             cands: vec![],
             pool: None,
         };
@@ -269,6 +325,21 @@ pub(crate) fn api_error(status: u16, body: &str) -> AppError {
 }
 
 pub(crate) async fn send(ep: &Endpoint, path: &str, content_type: &str, body: Vec<u8>, timeout: Duration) -> AppResult<String> {
+    let mut headers = Vec::new();
+    if let Some(k) = &ep.key {
+        headers.push(("Authorization", format!("Bearer {k}")));
+    }
+    send_with_headers(ep, path, content_type, &headers, body, timeout).await
+}
+
+pub(crate) async fn send_with_headers(
+    ep: &Endpoint,
+    path: &str,
+    content_type: &str,
+    headers: &[(&str, String)],
+    body: Vec<u8>,
+    timeout: Duration,
+) -> AppResult<String> {
     let url = format!("{}{path}", ep.base);
     let mut last: Option<AppError> = None;
     // 读响应体失败（“error decoding response body”：压缩流损坏、连接中途断开）多给一次机会，并改成不压缩再试
@@ -280,12 +351,12 @@ pub(crate) async fn send(ep: &Endpoint, path: &str, content_type: &str, body: Ve
             tokio::time::sleep(Duration::from_millis(ep.retry_ms * (1 << (attempt - 1).min(6)))).await;
         }
         attempt += 1;
-        let mut req = ep.client.post(&url).header("Content-Type", content_type).timeout(timeout).body(body.clone());
+        let mut req = ep.client.post(&url).header("User-Agent", AI_UA).header("Content-Type", content_type).timeout(timeout).body(body.clone());
         if identity {
             req = req.header("Accept-Encoding", "identity");
         }
-        if let Some(k) = &ep.key {
-            req = req.header("Authorization", format!("Bearer {k}"));
+        for (k, v) in headers {
+            req = req.header(*k, v.as_str());
         }
         match req.send().await {
             Ok(resp) => {
@@ -319,8 +390,8 @@ pub(crate) async fn send(ep: &Endpoint, path: &str, content_type: &str, body: Ve
 /// 只用池里指定的一个服务（测试按钮用）；`default` 表示原来的默认设置。
 pub fn entry_endpoint(st: &AppState, settings: &Settings, id: &str) -> AppResult<Endpoint> {
     let ai = &settings.ai;
-    let (name, base, model, key, kind) = if id == "default" {
-        ("默认".to_string(), ai.base_url.clone(), ai.model.clone(), st.vault.get(KEY_CHAT), crate::mt::Kind::Chat)
+    let (name, base, model, key, kind, protocol) = if id == "default" {
+        ("默认".to_string(), ai.base_url.clone(), ai.model.clone(), st.vault.get(KEY_CHAT), crate::mt::Kind::Chat, Protocol::OpenAiChat)
     } else {
         let e = ai.pool.iter().find(|e| e.id == id).ok_or_else(|| AppError::not_found("池里没有这个服务。"))?;
         (
@@ -329,6 +400,7 @@ pub fn entry_endpoint(st: &AppState, settings: &Settings, id: &str) -> AppResult
             e.model.clone(),
             st.vault.get(&ai_pool::key_name(&e.id)),
             crate::mt::Kind::parse(&e.kind),
+            Protocol::parse(&e.kind),
         )
     };
     let key = key.filter(|k| !k.is_empty());
@@ -349,8 +421,8 @@ pub fn entry_endpoint(st: &AppState, settings: &Settings, id: &str) -> AppResult
     }
     let host = if base.is_empty() { "https://api.deepl.com" } else { base.as_str() };
     let client = st.net.clients_for(&settings.network, host)?.download;
-    let cand = Candidate { id: id.to_string(), name, base: base.clone(), key: key.clone(), model, client: client.clone(), kind };
-    Ok(Endpoint { base, key, client, retry_ms: 1000, attempts: 1, cands: vec![cand], pool: Some(st.ai_pool.clone()) })
+    let cand = Candidate { id: id.to_string(), name, base: base.clone(), key: key.clone(), model, client: client.clone(), kind, protocol };
+    Ok(Endpoint { base, key, client, retry_ms: 1000, attempts: 1, protocol, cands: vec![cand], pool: Some(st.ai_pool.clone()) })
 }
 
 /// 一次对话，返回模型的回答文字。用了模型池时 `model` 被忽略，按候选服务各自的模型依次尝试。
@@ -421,6 +493,7 @@ async fn chat_msg(ep: &Endpoint, model: &str, system: &str, user: Value) -> AppR
             client: c.client.clone(),
             retry_ms: ep.retry_ms,
             attempts: ep.attempts,
+            protocol: c.protocol,
             cands: vec![],
             pool: None,
         };
@@ -459,15 +532,353 @@ async fn chat_msg(ep: &Endpoint, model: &str, system: &str, user: Value) -> AppR
 }
 
 async fn chat_one(ep: &Endpoint, model: &str, system: &str, user: &Value) -> AppResult<String> {
+    match ep.protocol {
+        Protocol::OpenAiChat => chat_openai(ep, model, system, user).await,
+        Protocol::OpenAiResponses => chat_openai_responses(ep, model, system, user).await,
+        Protocol::Anthropic => chat_anthropic(ep, model, system, user).await,
+        Protocol::Gemini => chat_gemini(ep, model, system, user).await,
+    }
+}
+
+fn parse_data_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (mime, data) = rest.split_once(";base64,")?;
+    if mime.is_empty() || data.is_empty() {
+        return None;
+    }
+    Some((mime, data))
+}
+
+fn sse_data_values(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("data:") else { continue };
+        let payload = rest.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(payload) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+async fn chat_openai(ep: &Endpoint, model: &str, system: &str, user: &Value) -> AppResult<String> {
     let body = json!({
         "model": model,
         "temperature": 0.2,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     });
-    let text = send(ep, "/chat/completions", "application/json", serde_json::to_vec(&body)?, Duration::from_secs(180)).await?;
-    let v: Value =
-        serde_json::from_str(&text).map_err(|_| AppError::parser("接口返回的不是有效的 JSON。请确认接口地址是兼容 OpenAI 的（通常以 /v1 结尾）。"))?;
-    v.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_string).ok_or_else(|| AppError::parser("接口没有返回内容，请检查模型名称。"))
+    let path = if ep.base.ends_with("/chat/completions") { "" } else { "/chat/completions" };
+    let text = send(ep, path, "application/json", serde_json::to_vec(&body)?, Duration::from_secs(180)).await?;
+    parse_openai_chat_body(&text)
+}
+
+pub(crate) fn parse_openai_chat_body(text: &str) -> AppResult<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        return v
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| AppError::parser("接口没有返回内容，请检查模型名称。"));
+    }
+    let events = sse_data_values(text);
+    if !events.is_empty() {
+        let mut out = String::new();
+        for ev in events {
+            if let Some(s) = ev.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                out.push_str(s);
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    Err(AppError::parser("接口返回的不是有效的 JSON。请确认接口地址是兼容 OpenAI 的（通常以 /v1 结尾）。"))
+}
+
+fn to_responses_input(user: &Value) -> Value {
+    let content = match user {
+        Value::String(s) => vec![json!({"type": "input_text", "text": s})],
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| match p.get("type").and_then(Value::as_str) {
+                Some("text") => p.get("text").and_then(Value::as_str).map(|t| json!({"type": "input_text", "text": t})),
+                Some("image_url") => p.pointer("/image_url/url").and_then(Value::as_str).map(|u| json!({"type": "input_image", "image_url": u})),
+                _ => None,
+            })
+            .collect(),
+        other => vec![json!({"type": "input_text", "text": other.to_string()})],
+    };
+    json!([{"role": "user", "content": content}])
+}
+
+async fn chat_openai_responses(ep: &Endpoint, model: &str, system: &str, user: &Value) -> AppResult<String> {
+    let mut body = json!({
+        "model": model,
+        "input": to_responses_input(user),
+        "store": false,
+        "stream": true,
+    });
+    if !system.is_empty() {
+        body["instructions"] = json!(system);
+    }
+    let mut headers = vec![("Accept", "text/event-stream, application/json".to_string())];
+    if let Some(k) = &ep.key {
+        headers.push(("Authorization", format!("Bearer {k}")));
+    }
+    let path = if ep.base.ends_with("/responses") { "" } else { "/responses" };
+    let text = send_with_headers(ep, path, "application/json", &headers, serde_json::to_vec(&body)?, Duration::from_secs(180)).await?;
+    parse_openai_responses_body(&text)
+}
+
+fn extract_responses_json(v: &Value) -> Option<String> {
+    if let Some(s) = v.get("output_text").and_then(Value::as_str) {
+        if !s.is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    let output = v.get("output").and_then(Value::as_array)?;
+    let mut out = String::new();
+    for item in output {
+        let Some(parts) = item.get("content").and_then(Value::as_array) else { continue };
+        for part in parts {
+            if matches!(part.get("type").and_then(Value::as_str), Some("output_text" | "text")) {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    out.push_str(t);
+                }
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub(crate) fn parse_openai_responses_body(text: &str) -> AppResult<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+            return Err(AppError::msg(format!("接口返回错误：{msg}")));
+        }
+        return extract_responses_json(&v).ok_or_else(|| AppError::parser("Responses 接口没有返回内容，请检查模型名称。"));
+    }
+    let events = sse_data_values(text);
+    if !events.is_empty() {
+        let mut deltas = String::new();
+        let mut done_text = String::new();
+        let mut completed: Option<String> = None;
+        for ev in events {
+            match ev.get("type").and_then(Value::as_str) {
+                Some("response.output_text.delta") => {
+                    if let Some(d) = ev.get("delta").and_then(Value::as_str) {
+                        deltas.push_str(d);
+                    }
+                }
+                Some("response.output_text.done") => {
+                    if let Some(t) = ev.get("text").and_then(Value::as_str) {
+                        done_text.push_str(t);
+                    }
+                }
+                Some("response.completed") => {
+                    if let Some(resp) = ev.get("response") {
+                        completed = extract_responses_json(resp);
+                    }
+                }
+                Some("error" | "response.failed") => {
+                    let msg = ev
+                        .pointer("/error/message")
+                        .or_else(|| ev.pointer("/response/error/message"))
+                        .or_else(|| ev.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Responses 流返回错误");
+                    return Err(AppError::msg(format!("接口返回错误：{msg}")));
+                }
+                _ => {}
+            }
+        }
+        if !deltas.is_empty() {
+            return Ok(deltas);
+        }
+        if !done_text.is_empty() {
+            return Ok(done_text);
+        }
+        if let Some(s) = completed {
+            return Ok(s);
+        }
+        return Err(AppError::parser("Responses 接口没有返回内容，请检查模型名称。"));
+    }
+    Err(AppError::parser("接口返回的不是有效的 Responses JSON 或流式数据。请确认接口地址（通常以 /v1 结尾）。"))
+}
+
+fn to_anthropic_content(user: &Value) -> Value {
+    match user {
+        Value::String(s) => json!(s),
+        Value::Array(parts) => {
+            let items: Vec<Value> = parts
+                .iter()
+                .filter_map(|p| match p.get("type").and_then(Value::as_str) {
+                    Some("text") => p.get("text").and_then(Value::as_str).map(|t| json!({"type": "text", "text": t})),
+                    Some("image_url") => p.pointer("/image_url/url").and_then(Value::as_str).and_then(|u| {
+                        parse_data_url(u).map(|(mime, data)| {
+                            json!({
+                                "type": "image",
+                                "source": {"type": "base64", "media_type": mime, "data": data}
+                            })
+                        })
+                    }),
+                    _ => None,
+                })
+                .collect();
+            json!(items)
+        }
+        other => json!(other.to_string()),
+    }
+}
+
+async fn chat_anthropic(ep: &Endpoint, model: &str, system: &str, user: &Value) -> AppResult<String> {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 4096,
+        "temperature": 0.2,
+        "messages": [{"role": "user", "content": to_anthropic_content(user)}],
+    });
+    if !system.is_empty() {
+        body["system"] = json!(system);
+    }
+    let mut headers = vec![("anthropic-version", ANTHROPIC_VERSION.to_string())];
+    if let Some(k) = &ep.key {
+        headers.push(("x-api-key", k.clone()));
+    }
+    let path = if ep.base.ends_with("/messages") { "" } else { "/messages" };
+    let text = send_with_headers(ep, path, "application/json", &headers, serde_json::to_vec(&body)?, Duration::from_secs(180)).await?;
+    parse_anthropic_body(&text)
+}
+
+pub(crate) fn parse_anthropic_body(text: &str) -> AppResult<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+            return Err(AppError::msg(format!("接口返回错误：{msg}")));
+        }
+        let mut out = String::new();
+        if let Some(arr) = v.get("content").and_then(Value::as_array) {
+            for item in arr {
+                if item.get("type").and_then(Value::as_str) == Some("text") {
+                    if let Some(t) = item.get("text").and_then(Value::as_str) {
+                        out.push_str(t);
+                    }
+                }
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+        return Err(AppError::parser("Anthropic 接口没有返回内容，请检查模型名称。"));
+    }
+    let events = sse_data_values(text);
+    if !events.is_empty() {
+        let mut out = String::new();
+        for ev in events {
+            match ev.get("type").and_then(Value::as_str) {
+                Some("content_block_delta") if ev.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") => {
+                    if let Some(t) = ev.pointer("/delta/text").and_then(Value::as_str) {
+                        out.push_str(t);
+                    }
+                }
+                Some("error") => {
+                    let msg = ev.pointer("/error/message").and_then(Value::as_str).unwrap_or("Anthropic 流返回错误");
+                    return Err(AppError::msg(format!("接口返回错误：{msg}")));
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+        return Err(AppError::parser("Anthropic 接口没有返回内容，请检查模型名称。"));
+    }
+    Err(AppError::parser("接口返回的不是有效的 Anthropic JSON。请确认接口地址（通常以 /v1 结尾）。"))
+}
+
+fn to_gemini_parts(user: &Value) -> Value {
+    match user {
+        Value::String(s) => json!([{"text": s}]),
+        Value::Array(parts) => {
+            let items: Vec<Value> = parts
+                .iter()
+                .filter_map(|p| match p.get("type").and_then(Value::as_str) {
+                    Some("text") => p.get("text").and_then(Value::as_str).map(|t| json!({"text": t})),
+                    Some("image_url") => p
+                        .pointer("/image_url/url")
+                        .and_then(Value::as_str)
+                        .and_then(|u| parse_data_url(u).map(|(mime, data)| json!({"inlineData": {"mimeType": mime, "data": data}}))),
+                    _ => None,
+                })
+                .collect();
+            json!(items)
+        }
+        other => json!([{"text": other.to_string()}]),
+    }
+}
+
+async fn chat_gemini(ep: &Endpoint, model: &str, system: &str, user: &Value) -> AppResult<String> {
+    let mut body = json!({
+        "contents": [{"role": "user", "parts": to_gemini_parts(user)}],
+        "generationConfig": {"temperature": 0.2},
+    });
+    if !system.is_empty() {
+        body["systemInstruction"] = json!({"parts": [{"text": system}]});
+    }
+    let mut headers = Vec::new();
+    if let Some(k) = &ep.key {
+        headers.push(("x-goog-api-key", k.clone()));
+    }
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    let path = format!("/models/{model}:generateContent");
+    let text = send_with_headers(ep, &path, "application/json", &headers, serde_json::to_vec(&body)?, Duration::from_secs(180)).await?;
+    parse_gemini_body(&text)
+}
+
+fn extract_gemini_parts(v: &Value) -> String {
+    let Some(parts) = v.pointer("/candidates/0/content/parts").and_then(Value::as_array) else {
+        return String::new();
+    };
+    let mut normal = String::new();
+    let mut all = String::new();
+    for p in parts {
+        let Some(t) = p.get("text").and_then(Value::as_str) else { continue };
+        all.push_str(t);
+        if p.get("thought").and_then(Value::as_bool) != Some(true) {
+            normal.push_str(t);
+        }
+    }
+    if !normal.is_empty() {
+        normal
+    } else {
+        all
+    }
+}
+
+pub(crate) fn parse_gemini_body(text: &str) -> AppResult<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
+            return Err(AppError::msg(format!("接口返回错误：{msg}")));
+        }
+        let out = extract_gemini_parts(&v);
+        if !out.is_empty() {
+            return Ok(out);
+        }
+        return Err(AppError::parser("Gemini 接口没有返回内容，请检查模型名称。"));
+    }
+    let events = sse_data_values(text);
+    if !events.is_empty() {
+        let mut out = String::new();
+        for ev in events {
+            out.push_str(&extract_gemini_parts(&ev));
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    Err(AppError::parser("接口返回的不是有效的 Gemini JSON。请确认接口地址（通常以 /v1beta 结尾）。"))
 }
 
 // ---------- 翻译 ----------

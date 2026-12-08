@@ -61,6 +61,7 @@ fn ep(base: &str) -> Endpoint {
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         retry_ms: 5,
         attempts: 3,
+        protocol: Protocol::OpenAiChat,
         cands: vec![],
         pool: None,
     }
@@ -362,6 +363,7 @@ async fn cloud_stt_rotates_to_next_service_when_one_fails() {
         model: model.into(),
         client: client.clone(),
         kind: crate::mt::Kind::Chat,
+        protocol: Protocol::OpenAiChat,
     };
     let pool = Arc::new(crate::ai_pool::AiPool::default());
     let mut e = ep(&limited);
@@ -440,11 +442,21 @@ fn cand_for(id: &str, base: &str, model: &str) -> Candidate {
         model: model.into(),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         kind: crate::mt::Kind::Chat,
+        protocol: Protocol::OpenAiChat,
     }
 }
 
 fn pooled(cands: Vec<Candidate>, pool: Arc<AiPool>) -> Endpoint {
-    Endpoint { base: cands[0].base.clone(), key: None, client: reqwest::Client::new(), retry_ms: 5, attempts: 1, cands, pool: Some(pool) }
+    Endpoint {
+        base: cands[0].base.clone(),
+        key: None,
+        client: reqwest::Client::new(),
+        retry_ms: 5,
+        attempts: 1,
+        protocol: Protocol::OpenAiChat,
+        cands,
+        pool: Some(pool),
+    }
 }
 
 #[tokio::test]
@@ -561,6 +573,7 @@ fn mt_cand(id: &str, kind: crate::mt::Kind, base: &str, key: Option<&str>, regio
         model: region.into(),
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         kind,
+        protocol: Protocol::OpenAiChat,
     }
 }
 
@@ -867,4 +880,157 @@ fn monthly_character_quota_takes_a_service_out_of_rotation() {
     let cands = vec![c("deepl", 500_000, pool.chars_used("deepl", now)), c("llm", 0, 0)];
     let order = rank(&cands, &Default::default(), Task::Translate, now);
     assert_eq!(order, vec![1], "本月额度用完的机器翻译不再被挑中");
+}
+
+// ---------- 多协议（OpenAI Responses / Anthropic Messages / Gemini 原生）----------
+
+type HeadHandler = Arc<dyn Fn(&str, &str, &[u8]) -> (u16, String, String) + Send + Sync>;
+
+async fn mock_head(handler: HeadHandler) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![];
+                let mut tmp = [0u8; 8192];
+                let (head_end, content_len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_ascii_lowercase();
+                        let cl = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                        break (p + 4, cl);
+                    }
+                };
+                while buf.len() < head_end + content_len {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, ct, body) = handler(&path, &head, &buf[head_end..]);
+                let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn openai_responses_protocol_supports_sse_json_and_vision() {
+    let base = mock_head(Arc::new(|path, head, body| {
+        assert_eq!(path, "/responses");
+        let h = head.to_ascii_lowercase();
+        assert!(h.contains("authorization: bearer sk-resp"), "{head}");
+        assert!(h.contains("user-agent: clearclip/"), "{head}");
+        let v: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v["model"], "gpt-5-codex");
+        assert_eq!(v["instructions"], "be concise");
+        assert_eq!(v["stream"], true);
+        let first_type = v.pointer("/input/0/content/0/type").and_then(Value::as_str);
+        assert_eq!(first_type, Some("input_text"));
+        if v.pointer("/input/0/content/1/type").and_then(Value::as_str) == Some("input_image") {
+            let json_body = json!({"output_text": "vision ok"}).to_string();
+            return (200, "application/json".into(), json_body);
+        }
+        let sse = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n\
+                   event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n\
+                   event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n";
+        (200, "text/event-stream".into(), sse.into())
+    }))
+    .await;
+    let mut e = ep(&base);
+    e.key = Some("sk-resp".into());
+    e.protocol = Protocol::OpenAiResponses;
+    let text = chat(&e, "gpt-5-codex", "be concise", "hi").await.unwrap();
+    assert_eq!(text, "Hello");
+    let vis = chat_img(&e, "gpt-5-codex", "be concise", "see?", "data:image/png;base64,AAAA").await.unwrap();
+    assert_eq!(vis, "vision ok");
+}
+
+#[tokio::test]
+async fn anthropic_messages_protocol_sends_headers_and_parses_json_and_vision() {
+    let base = mock_head(Arc::new(|path, head, body| {
+        assert_eq!(path, "/messages");
+        let h = head.to_ascii_lowercase();
+        assert!(h.contains("x-api-key: sk-ant"), "{head}");
+        assert!(h.contains("anthropic-version: 2023-06-01"), "{head}");
+        assert!(h.contains("user-agent: clearclip/"), "{head}");
+        let v: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v["model"], "claude-sonnet-4-5");
+        assert_eq!(v["system"], "sys");
+        if let Some(arr) = v.pointer("/messages/0/content").and_then(Value::as_array) {
+            assert_eq!(arr[1]["type"], "image");
+            assert_eq!(arr[1]["source"]["media_type"], "image/png");
+            assert_eq!(arr[1]["source"]["data"], "AAAA");
+            return (200, "application/json".into(), json!({"content": [{"type": "text", "text": "ant vision"}]}).to_string());
+        }
+        (200, "application/json".into(), json!({"content": [{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "ant ok"}]}).to_string())
+    }))
+    .await;
+    let mut e = ep(&base);
+    e.key = Some("sk-ant".into());
+    e.protocol = Protocol::Anthropic;
+    assert_eq!(chat(&e, "claude-sonnet-4-5", "sys", "hi").await.unwrap(), "ant ok");
+    assert_eq!(chat_img(&e, "claude-sonnet-4-5", "sys", "see?", "data:image/png;base64,AAAA").await.unwrap(), "ant vision");
+}
+
+#[tokio::test]
+async fn gemini_native_protocol_handles_system_vision_and_thought_parts() {
+    let base = mock_head(Arc::new(|path, head, body| {
+        assert_eq!(path, "/models/gemini-2.5-flash:generateContent");
+        let h = head.to_ascii_lowercase();
+        assert!(h.contains("x-goog-api-key: gk-test"), "{head}");
+        assert!(h.contains("user-agent: clearclip/"), "{head}");
+        let v: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v.pointer("/systemInstruction/parts/0/text").and_then(Value::as_str), Some("sys"));
+        let parts = v.pointer("/contents/0/parts").and_then(Value::as_array).unwrap();
+        if parts.len() == 2 {
+            assert_eq!(parts[1].pointer("/inlineData/mimeType").and_then(Value::as_str), Some("image/png"));
+            assert_eq!(parts[1].pointer("/inlineData/data").and_then(Value::as_str), Some("AAAA"));
+            let out = json!({"candidates": [{"content": {"parts": [{"text": "gem vision"}]}}]});
+            return (200, "application/json".into(), out.to_string());
+        }
+        let out = json!({"candidates": [{"content": {"parts": [{"text": "internal", "thought": true}, {"text": "gem ok"}]}}]});
+        (200, "application/json".into(), out.to_string())
+    }))
+    .await;
+    let mut e = ep(&base);
+    e.key = Some("gk-test".into());
+    e.protocol = Protocol::Gemini;
+    assert_eq!(chat(&e, "models/gemini-2.5-flash", "sys", "hi").await.unwrap(), "gem ok");
+    assert_eq!(chat_img(&e, "gemini-2.5-flash", "sys", "see?", "data:image/png;base64,AAAA").await.unwrap(), "gem vision");
+}
+
+#[test]
+fn protocol_parsers_handle_sse_and_errors() {
+    let err = parse_openai_responses_body("data: {\"type\":\"error\",\"error\":{\"message\":\"bad model\"}}\n\n").unwrap_err();
+    assert!(err.message.contains("bad model"), "{}", err.message);
+    let ant_sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n\
+                   event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"B\"}}\n\n";
+    assert_eq!(parse_anthropic_body(ant_sse).unwrap(), "AB");
+    let oai_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"X\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Y\"}}]}\n\ndata: [DONE]\n\n";
+    assert_eq!(parse_openai_chat_body(oai_sse).unwrap(), "XY");
+
+    let mut s = Settings::default();
+    s.ai.pool = vec![
+        crate::settings::PoolEntry { id: "r".into(), kind: "openai_responses".into(), ..Default::default() },
+        crate::settings::PoolEntry { id: "a".into(), kind: "anthropic".into(), ..Default::default() },
+        crate::settings::PoolEntry { id: "g".into(), kind: "gemini".into(), ..Default::default() },
+    ];
+    s.ai.normalize();
+    assert_eq!(s.ai.pool[0].kind, "openai_responses");
+    assert_eq!(s.ai.pool[1].kind, "anthropic");
+    assert_eq!(s.ai.pool[2].kind, "gemini");
 }
