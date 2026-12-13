@@ -2,50 +2,57 @@
 
 // ---------- 右键菜单 ----------
 
-async function buildMenus() {
-  const f = await getFeatures()
-  await api.contextMenus.removeAll()
-  const add = (o) => api.contextMenus.create(o)
-  add({ id: 'cc-page', title: '发送此页面到清影', contexts: ['page'] })
-  if (f.vsum) {
-    add({ id: 'cc-vsum', title: '视频摘要 / 总结…', contexts: ['page', 'video'] })
-    add({ id: 'cc-vsum-sel', title: '总结选中的文字…', contexts: ['selection'] })
+let buildMenusTail = Promise.resolve()
+function buildMenus() {
+  const run = async () => {
+    const f = await getFeatures()
+    const engines = f.onDemand ? await getEngines() : []
+    await api.contextMenus.removeAll()
+    const add = (o) => api.contextMenus.create(o)
+    add({ id: 'cc-page', title: '发送此页面到清影', contexts: ['page'] })
+    if (f.vsum) {
+      add({ id: 'cc-vsum', title: '视频摘要 / 总结…', contexts: ['page', 'video'] })
+      add({ id: 'cc-vsum-sel', title: '总结选中的文字…', contexts: ['selection'] })
+    }
+    if (f.subLayer) add({ id: 'cc-sublayer', title: '给视频加字幕层（双语 / 转写）…', contexts: ['page', 'video'] })
+    if (f.webtrans) {
+      add({ id: 'cc-wt', title: '翻译此页面 / 还原（Alt+A）', contexts: ['page'] })
+      add({ id: 'cc-wt-sel', title: '翻译选中的文字', contexts: ['selection'] })
+      add({ id: 'cc-tbox', title: '在翻译窗里翻译（多个服务对比，Alt+D）', contexts: ['selection'] })
+    }
+    if (f.onDemand) add({ id: 'cc-overview', title: '打开页面媒体总览', contexts: ['page'] })
+    add({ id: 'cc-link', title: '发送此链接到清影', contexts: ['link'] })
+    add({ id: 'cc-media', title: '发送此视频 / 音频 / 图片到清影', contexts: ['video', 'image', 'audio'] })
+    if (f.readLater) {
+      add({ id: 'cc-later', title: '收纳当前页（标签收纳 / 稍后看）', contexts: ['page'] })
+      add({ id: 'cc-later-link', title: '把此链接加入标签收纳', contexts: ['link'] })
+      add({ id: 'cc-stash-window', title: '收起当前窗口全部标签页', contexts: ['page'] })
+      add({ id: 'cc-stash-open', title: '打开标签收纳工作台', contexts: ['page'] })
+    }
+    if (f.cleanLink) {
+      add({ id: 'cc-copy-clean', title: '复制干净的链接', contexts: ['page'] })
+      add({ id: 'cc-copy-clean-link', title: '复制干净的链接', contexts: ['link'] })
+    }
+    add({ id: 'cc-qr', title: '用二维码在手机上打开此页…', contexts: ['page'] })
+    if (f.onDemand) {
+      add({ id: 'cc-clip', title: '摘录选中文字到清影', contexts: ['selection'] })
+      add({ id: 'cc-save', title: '页面保存', contexts: ['page'] })
+      add({ id: 'cc-save:shotVisible', parentId: 'cc-save', title: '截图：可见区域', contexts: ['page'] })
+      add({ id: 'cc-save:shotArea', parentId: 'cc-save', title: '截图：选取区域', contexts: ['page'] })
+      add({ id: 'cc-save:shotFull', parentId: 'cc-save', title: '截图：整页', contexts: ['page'] })
+      add({ id: 'cc-save:pdf', parentId: 'cc-save', title: '另存为 PDF', contexts: ['page'] })
+      add({ id: 'cc-save:md', parentId: 'cc-save', title: '保存为 Markdown', contexts: ['page'] })
+    }
+    if (f.onDemand) {
+      add({ id: 'cc-search', title: '以图搜图', contexts: ['image'] })
+      for (const [i, e] of engines.entries()) add({ id: `cc-search:${i}`, parentId: 'cc-search', title: e.name, contexts: ['image'] })
+      add({ id: 'cc-search:all', parentId: 'cc-search', title: '全部引擎各开一个标签', contexts: ['image'] })
+      add({ id: 'cc-search:upload', parentId: 'cc-search', title: '上传本地图片…', contexts: ['image'] })
+    }
   }
-  if (f.subLayer) add({ id: 'cc-sublayer', title: '给视频加字幕层（双语 / 转写）…', contexts: ['page', 'video'] })
-  if (f.webtrans) {
-    add({ id: 'cc-wt', title: '翻译此页面 / 还原（Alt+A）', contexts: ['page'] })
-    add({ id: 'cc-wt-sel', title: '翻译选中的文字', contexts: ['selection'] })
-    add({ id: 'cc-tbox', title: '在翻译窗里翻译（多个服务对比，Alt+D）', contexts: ['selection'] })
-  }
-  if (f.onDemand) add({ id: 'cc-overview', title: '打开页面媒体总览', contexts: ['page'] })
-  add({ id: 'cc-link', title: '发送此链接到清影', contexts: ['link'] })
-  add({ id: 'cc-media', title: '发送此视频 / 音频 / 图片到清影', contexts: ['video', 'image', 'audio'] })
-  if (f.readLater) {
-    add({ id: 'cc-later', title: '收纳当前页（标签收纳 / 稍后看）', contexts: ['page'] })
-    add({ id: 'cc-later-link', title: '把此链接加入标签收纳', contexts: ['link'] })
-    add({ id: 'cc-stash-window', title: '收起当前窗口全部标签页', contexts: ['page'] })
-    add({ id: 'cc-stash-open', title: '打开标签收纳工作台', contexts: ['page'] })
-  }
-  if (f.cleanLink) {
-    add({ id: 'cc-copy-clean', title: '复制干净的链接', contexts: ['page'] })
-    add({ id: 'cc-copy-clean-link', title: '复制干净的链接', contexts: ['link'] })
-  }
-  add({ id: 'cc-qr', title: '用二维码在手机上打开此页…', contexts: ['page'] })
-  if (f.onDemand) {
-    add({ id: 'cc-clip', title: '摘录选中文字到清影', contexts: ['selection'] })
-    add({ id: 'cc-save', title: '页面保存', contexts: ['page'] })
-    add({ id: 'cc-save:shotVisible', parentId: 'cc-save', title: '截图：可见区域', contexts: ['page'] })
-    add({ id: 'cc-save:shotArea', parentId: 'cc-save', title: '截图：选取区域', contexts: ['page'] })
-    add({ id: 'cc-save:shotFull', parentId: 'cc-save', title: '截图：整页', contexts: ['page'] })
-    add({ id: 'cc-save:pdf', parentId: 'cc-save', title: '另存为 PDF', contexts: ['page'] })
-    add({ id: 'cc-save:md', parentId: 'cc-save', title: '保存为 Markdown', contexts: ['page'] })
-  }
-  if (f.onDemand) {
-    add({ id: 'cc-search', title: '以图搜图', contexts: ['image'] })
-    for (const [i, e] of (await getEngines()).entries()) add({ id: `cc-search:${i}`, parentId: 'cc-search', title: e.name, contexts: ['image'] })
-    add({ id: 'cc-search:all', parentId: 'cc-search', title: '全部引擎各开一个标签', contexts: ['image'] })
-    add({ id: 'cc-search:upload', parentId: 'cc-search', title: '上传本地图片…', contexts: ['image'] })
-  }
+  const p = buildMenusTail.then(run, run)
+  buildMenusTail = p.catch(() => {})
+  return p
 }
 
 // 设置连着改几次只重建一次；待办存进存储 + alarm 兜底，后台在这 300 毫秒里被回收也会补做
@@ -65,8 +72,8 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     else if (id === 'cc-wt-sel') await webTransDo(tab, 'selection', { text: info.selectionText || '' })
     else if (id === 'cc-tbox') await openTransBox(tab, info.selectionText || '')
     else if (id === 'cc-later' || id === 'cc-later-link') {
-      const url = id === 'cc-later' ? tab.url : info.linkUrl
-      const r = await addLater({ url, title: id === 'cc-later' ? tab.title : info.selectionText || '', icon: id === 'cc-later' ? tab.favIconUrl : '' })
+      const url = id === 'cc-later' ? (tab?.url || info.pageUrl || '') : info.linkUrl
+      const r = await addLater({ url, title: id === 'cc-later' ? (tab?.title || '') : info.selectionText || '', icon: id === 'cc-later' ? (tab?.favIconUrl || '') : '' })
       if (r.invalid) throw new Error('这个地址不能加入标签收纳')
       notify(r.added ? '已加入标签收纳' : '标签收纳里已经有了', '在扩展弹窗“标签收纳”或工作台里查看')
       await flashBadge(tab?.id, true)
@@ -76,9 +83,9 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     } else if (id === 'cc-stash-open') {
       await openTabStashPage()
     } else if (id === 'cc-copy-clean' || id === 'cc-copy-clean-link') {
-      const r = await copyCleanLink(tab, id === 'cc-copy-clean' ? tab.url : info.linkUrl)
+      const r = await copyCleanLink(tab, id === 'cc-copy-clean' ? (tab?.url || info.pageUrl || '') : info.linkUrl)
       if (r.via === 'ok') await flashBadge(tab?.id, true)
-    } else if (id === 'cc-qr') await openQr(tab, tab.url)
+    } else if (id === 'cc-qr') await openQr(tab, tab?.url || info.pageUrl || '')
     else if (id === 'cc-clip') {
       const r = await pageSave('clip', tab, info.selectionText)
       notify(r.pairing ? '请在电脑上允许配对' : '已摘录到清影', r.pairing ? '第一次使用需要在清影里点“允许”' : '在清影的“生词与摘录 → 摘录”里查看')
@@ -90,7 +97,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     else if (id === 'cc-search:upload') await api.tabs.create({ url: api.runtime.getURL('search.html') })
     else if (id.startsWith('cc-search:')) await searchImage(info.srcUrl, id.slice('cc-search:'.length))
   } catch (e) {
-    notify('操作没有完成', e.message)
+    notify('操作没有完成', String(e?.message || e || '未知错误'))
   }
 })
 

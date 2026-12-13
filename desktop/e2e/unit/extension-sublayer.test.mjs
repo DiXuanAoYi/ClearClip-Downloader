@@ -46,12 +46,12 @@ assert.deepEqual(plain(S.compose('', '', 'orig-top')), [])
 // ---- 切换与偏好
 assert.equal(S.nextMode('orig-top'), 'trans-top')
 assert.equal(S.nextMode('trans'), 'orig-top')
-assert.deepEqual(plain(S.clampPrefs(null)), { v: 2, mode: 'orig-top', size: 80, bottom: 10, delay: 0, target: '' })
+assert.deepEqual(plain(S.clampPrefs(null)), { v: 2, mode: 'orig-top', size: 80, bottom: 10, delay: 0, target: '', bgAlpha: 65, stroke: 'soft', font: 'sans' })
 // 老版本没改过的默认（100% / 8%）换成新默认，改过的保留；新版本存的 100 / 8 是用户自己选的，保留
 assert.deepEqual([S.clampPrefs({ size: 100, bottom: 8 }).size, S.clampPrefs({ size: 100, bottom: 8 }).bottom], [80, 10])
 assert.deepEqual([S.clampPrefs({ size: 120, bottom: 8 }).size, S.clampPrefs({ size: 120, bottom: 8 }).bottom], [120, 8])
 assert.deepEqual([S.clampPrefs({ v: 2, size: 100, bottom: 8 }).size, S.clampPrefs({ v: 2, size: 100, bottom: 8 }).bottom], [100, 8])
-assert.deepEqual(plain(S.clampPrefs({ mode: 'x', size: 9999, bottom: -5, delay: 'a', target: 7 })), { v: 2, mode: 'orig-top', size: 300, bottom: 0, delay: 0, target: '' })
+assert.deepEqual(plain(S.clampPrefs({ mode: 'x', size: 9999, bottom: -5, delay: 'a', target: 7 })), { v: 2, mode: 'orig-top', size: 300, bottom: 0, delay: 0, target: '', bgAlpha: 65, stroke: 'soft', font: 'sans' })
 assert.equal(S.clampPrefs({ delay: 999999 }).delay, 60000)
 
 // ---- 缺译文 / 分批

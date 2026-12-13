@@ -99,7 +99,8 @@ const HANDLERS = {
     const tab = sender?.tab || (await api.tabs.query({ active: true, currentWindow: true }))[0]
     const cmd = String(m.cmd || '')
     if (cmd === 'collage') return (await api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') }), {})
-    if (cmd === 'openLater') return (await api.tabs.create({ url: api.runtime.getURL('later.html') }), {})
+    if (cmd === 'openTabStash' || cmd === 'openLater') return (await openTabStashPage(), {})
+    if (cmd === 'stashWindow') return { ...(await stashTabs({ scope: 'window' })) }
     if (cmd === 'openHighlights') return (await api.tabs.create({ url: api.runtime.getURL('highlights.html') }), {})
     if (cmd === 'openOptions') return (await api.tabs.create({ url: api.runtime.getURL('options.html') }), {})
     if (cmd === 'transbox') return (await openTransBox(tab || null, ''), {})
@@ -108,6 +109,7 @@ const HANDLERS = {
     else if (cmd === 'shot') await startShot(tab)
     else if (cmd === 'sublayer') await startSubLayer(tab)
     else if (cmd === 'vsum') await startVsum(tab)
+    else if (cmd === 'writing') await startWriting(tab)
     else if (cmd === 'webtrans') await webTransDo(tab, 'toggle')
     else if (cmd === 'shotAreaEdit') await pageSave('shotAreaEdit', tab, '')
     else if (cmd === 'shotVisibleEdit') await pageSave('shotVisibleEdit', tab, '')
@@ -308,8 +310,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   handler(g.msg, sender)
     .then((r) => sendResponse({ ok: true, ...r }))
     .catch(async (e) => {
-      if (e.code === 'unconfigured') await openSetup()
-      sendResponse({ ok: false, error: e.message })
+      if (e?.code === 'unconfigured') await openSetup()
+      sendResponse({ ok: false, error: String(e?.message || e || '操作失败') })
     })
   return true
 })

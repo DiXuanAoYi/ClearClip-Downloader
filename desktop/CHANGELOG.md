@@ -2,6 +2,14 @@
 
 版本号与 `tauri.conf.json` 一致；每个版本对应一个 `desktop-v<版本>` 的 Release。
 
+## 2.0.1（扩展 1.33.3）
+
+- 【浏览器扩展全面审查与重构（1.33.3）】
+  - **修复设置中心功能开关与站点规则表**：`options.js` 改为直接驱动自 `FEATURES` 注册表（修复 4 个键名不匹配导致开关失效的 Bug），站点规则总表补齐 `unlockOn` 展示与一键清除，存储统计新增 `tabStash` 空间占用。
+  - **统一「标签收纳」与「稍后看」数据源**：`later.js` 的 `saveLater` 无损同步回写 `tabStash`；`later.html` 与 `sidepanel.html` 全面接入 `tab-stash-logic.js` 并实时同步；侧边栏新增「收起本窗」与工作台直达入口。
+  - **修复标签收纳 AI 智能分类与并发安全**：`bg-tabstash.js` 接入 `ccDirectAI` 支持桌面端与浏览器直连双模式、补齐 `ask` 协议 `lines` 字段与响应提取、增加 `mutateTabStash` 串行队列锁防并发覆盖；`manifest.json` 补全 `tabGroups` 权限支持 Chrome 标签组名称读写。
+  - **命令面板与弹窗体验加固**：修复 `cmdpalette.js` 错误提示不可见并补齐标签收纳 / 写作浮窗命令；修复 `popup.html#audio` 未配置桌面端被劫持、`#settings` 复用标签页无法切换、异步关闭中断、DNR 会话规则限定 `initiatorDomains` 及右键菜单串行构建。
+
 ## 2.0.0（扩展 1.33.2）
 
 - 【浏览器扩展升级至 1.33.2 Studio Pro × 标签收纳（Tab Stash）】合并扩展 v1.33.2 Studio Pro（侧边栏工作台 `sidepanel.html`、独立设置页 `options.html`、页内快捷命令面板 `cmdpalette`、拼图工作台渲染增强 `collage-render` / `collage-studio`、内置 ZIP 打包导出、扩展端直连 AI 模型测试 `bg-ai` 与稍后看管理页 `later.html`），并完整融合「标签收纳（Tab Stash）」全屏工作台 `tabs.html`（分类/标签/备注、多范围一键收起与关闭、分批节流批量打开与 Chrome 标签组还原、积灰提醒、自动窗口快照、回收站、多格式纯文本导入导出及 File System Access 本地目录实时同步）。

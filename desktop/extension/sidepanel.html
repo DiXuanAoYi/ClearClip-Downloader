@@ -29,7 +29,7 @@ body { width: auto; max-width: 100%; padding: 10px 12px; }
   <div class="sp-tabs" id="spTabs">
     <button type="button" data-tab="tools" class="on">工具</button>
     <button type="button" data-tab="vsum">摘要</button>
-    <button type="button" data-tab="later">稍后看</button>
+    <button type="button" data-tab="later">标签收纳</button>
     <button type="button" data-tab="hl">本页高亮</button>
     <button type="button" data-tab="tr">快捷翻译</button>
   </div>
@@ -67,10 +67,11 @@ body { width: auto; max-width: 100%; padding: 10px 12px; }
 
   <section id="pane-later" class="hidden">
     <div class="row" style="gap:6px;margin-bottom:8px">
-      <button id="spAddLater" class="small" type="button" style="flex:1">加入当前页到稍后看</button>
-      <a class="lnk" href="later.html" target="_blank">全屏管理 ↗</a>
+      <button id="spAddLater" class="small" type="button" style="flex:1">收纳当前页</button>
+      <button id="spStashWin" class="sec small" type="button">收起本窗</button>
+      <a class="lnk" href="tabs.html" target="_blank">工作台 ↗</a>
     </div>
-    <input id="spLaterQ" type="search" placeholder="筛选稍后看…" style="width:100%;margin-bottom:8px;box-sizing:border-box" />
+    <input id="spLaterQ" type="search" placeholder="筛选已收纳标签…" style="width:100%;margin-bottom:8px;box-sizing:border-box" />
     <div id="spLaterList"></div>
   </section>
 
@@ -94,6 +95,7 @@ body { width: auto; max-width: 100%; padding: 10px 12px; }
 
   <script src="shared.js"></script>
   <script src="clean-link.js"></script>
+  <script src="tab-stash-logic.js"></script>
   <script src="later.js"></script>
   <script src="selbar-logic.js"></script>
   <script src="trans-logic.js"></script>

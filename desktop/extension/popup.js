@@ -8,6 +8,10 @@ function show(screen) {
   $('settings').classList.toggle('hidden', name !== 'settings')
   $('takeover').classList.toggle('hidden', name !== 'takeover')
   if (name === 'settings') buildSettingsNav()
+  // 返回主视图时清理 #settings 锚点，避免后台再次打开 popup.html#settings 时因 hash 未变而无法触发切换
+  if (name === 'main' && location.hash === '#settings') {
+    try { history.replaceState(null, '', location.pathname + location.search) } catch {}
+  }
   // 设置页在独立标签页里打开时放宽，弹窗里保持窄
   document.body.classList.toggle('wide', name !== 'main' && window.innerWidth > 420)
   if (name !== 'main') stopTaskPolling()

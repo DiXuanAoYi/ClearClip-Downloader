@@ -45,7 +45,7 @@
     const list = laterFilter(await getLater(), { q: $('spLaterQ').value })
     const box = $('spLaterList')
     box.replaceChildren()
-    if (!list.length) return (box.textContent = '暂无稍后看条目')
+    if (!list.length) return (box.textContent = '暂无已收纳标签')
     for (const x of list.slice(0, 40)) {
       const row = document.createElement('div')
       row.className = 'sp-item'
@@ -203,9 +203,20 @@
     const tab = await activeTab()
     if (!tab?.url) return
     const r = await addLater({ url: tab.url, title: tab.title, icon: tab.favIconUrl })
-    setMsg(r.invalid ? '当前页面不能加入稍后看' : r.added ? '已加入稍后看' : '已在列表里，已置顶', r.invalid ? 'err' : 'ok')
+    setMsg(r.invalid ? '当前页面不能加入标签收纳' : r.added ? '已加入标签收纳' : '已在列表里，已置顶', r.invalid ? 'err' : 'ok')
     void renderLater()
   }
+  if ($('spStashWin')) {
+    $('spStashWin').onclick = async () => {
+      const r = await api.runtime.sendMessage({ type: 'cc-tabstash', op: 'stash', scope: 'window' }).catch((e) => ({ ok: false, error: e?.message }))
+      if (!r?.ok) return setMsg(r?.error || '收起失败', 'err')
+      setMsg(r.empty ? '当前窗口没有可收起的网页' : `已收纳 ${r.added + r.merged} 页${r.closed ? `，关闭 ${r.closed} 页` : ''}`, r.empty ? 'err' : 'ok')
+      void renderLater()
+    }
+  }
+  api.storage.onChanged.addListener((ch, area) => {
+    if (area === 'local' && (ch.tabStash || ch.later)) void renderLater()
+  })
   $('spLaterQ').oninput = renderLater
   $('spTrGo').onclick = doQuickTrans
   $('spTrSrc').addEventListener('keydown', (e) => {

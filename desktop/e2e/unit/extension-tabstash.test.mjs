@@ -156,3 +156,60 @@ test('Markdown / OneTab / JSON / 书签 HTML 导出与自动识别导入双向�
   assert.ok(files['index.json'])
   assert.ok(Object.keys(files).some((k) => k.endsWith('.md')))
 })
+
+test('options-logic 正确展平 unlockOn 规则并统计 tabStash 存储空间', () => {
+  const c2 = vm.createContext({ URL, TextEncoder })
+  vm.runInContext(read('options-logic.js'), c2, { filename: 'options-logic.js' })
+  const OPT = c2.ccOptions
+  const rows = OPT.flattenSiteRules({ off: { floatButton: ['a.com'] }, unlockOn: ['b.com', 'a.com'] }, { sitePresets: { 'b.com': 'voice' } })
+  assert.equal(rows.length, 2)
+  assert.deepEqual([...rows[0].off], ['floatButton'])
+  assert.deepEqual([...rows[0].on], ['unlock'])
+  assert.equal(rows[1].audioPreset, 'voice')
+  assert.deepEqual([...rows[1].on], ['unlock'])
+
+  const sum = OPT.summarizeStorage({ tabStash: { items: [{ url: 'https://example.com' }] } })
+  const bucket = sum.buckets.find((b) => b.id === 'tabStash')
+  assert.ok(bucket && bucket.bytes > 0)
+})
+
+test('later.js 的 saveLater 在存在 ccTabStash 时同步回写并保留分类信息', async () => {
+  const mem = {}
+  const api = {
+    storage: {
+      local: {
+        async get(k) {
+          if (typeof k === 'string') return { [k]: mem[k] }
+          if (Array.isArray(k)) return Object.fromEntries(k.map((x) => [x, mem[x]]))
+          return { ...mem }
+        },
+        async set(obj) {
+          Object.assign(mem, obj)
+        },
+      },
+    },
+  }
+  const c3 = vm.createContext({ URL, Date, Math, Set, Map, JSON, Array, Object, Number, String, Boolean, api })
+  vm.runInContext(read('tab-stash-logic.js'), c3, { filename: 'tab-stash-logic.js' })
+  vm.runInContext(read('later.js'), c3, { filename: 'later.js' })
+  const TS = vm.runInContext('ccTabStash', c3)
+  const st0 = TS.addCategory(TS.normalizeState(null, null, 1000), { name: '技术' }, 1000)
+  const st1 = TS.addItems(st0.state, [
+    { url: 'https://a.example.com', title: 'A', catId: st0.category.id },
+    { url: 'https://b.example.com', title: 'B', catId: TS.INBOX_ID },
+  ], { now: 2000 }).state
+  await TS.saveState(st1)
+
+  // 通过 later.js 读取、更新 A 的备注、删除 B，再 saveLater
+  const laterRemove = vm.runInContext('laterRemove', c3)
+  const list = await c3.getLater()
+  assert.equal(list.length, 2)
+  const updated = laterRemove(c3.laterUpdateMeta(list, 'https://a.example.com', { note: '已同步', seen: true }), 'https://b.example.com')
+  await c3.saveLater(updated)
+
+  const after = await TS.loadState()
+  assert.equal(after.items.length, 1)
+  assert.equal(after.items[0].catId, st0.category.id)
+  assert.equal(after.items[0].note, '已同步')
+  assert.equal(after.items[0].seen, true)
+})

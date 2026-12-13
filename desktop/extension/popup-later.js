@@ -77,8 +77,8 @@ async function renderLater() {
     subEl.style.fontSize = '11px'
     subEl.textContent = `${items.length} 个标签 · ${latest ? timeAgo(latest) : ''}`
     info.append(nameEl, subEl)
-    info.onclick = () => {
-      sendTabStash({ op: 'open-page', hash: `cat=${encodeURIComponent(cat.id)}` }).catch(() => {})
+    info.onclick = async () => {
+      await sendTabStash({ op: 'open-page', hash: `cat=${encodeURIComponent(cat.id)}` }).catch(() => api.tabs.create({ url: api.runtime.getURL(`tabs.html#cat=${encodeURIComponent(cat.id)}`) }))
       window.close()
     }
     const openBtn = document.createElement('button')
@@ -185,9 +185,9 @@ $('stashKeepOpen').onchange = async () => {
   await ccTabStash.saveState(st)
 }
 
-$('openStashWorkbench').onclick = (e) => {
+$('openStashWorkbench').onclick = async (e) => {
   e.preventDefault()
-  sendTabStash({ op: 'open-page' }).catch(() => api.tabs.create({ url: api.runtime.getURL('tabs.html') }))
+  await sendTabStash({ op: 'open-page' }).catch(() => api.tabs.create({ url: api.runtime.getURL('tabs.html') }))
   window.close()
 }
 

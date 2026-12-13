@@ -13,8 +13,12 @@ async function init() {
   $('tabLater').classList.toggle('hidden', !(f.readLater && typeof renderLater === 'function'))
   await loadSettings()
   refreshLaterBadge()
-  show(location.hash === '#settings' || !c.port || !c.token ? 'settings' : 'main')
-  if (location.hash === '#audio') showTab('audio')
+  if (location.hash === '#audio') {
+    show('main')
+    showTab('audio')
+  } else {
+    show(location.hash === '#settings' || !c.port || !c.token ? 'settings' : 'main')
+  }
   renderSniffed()
   renderTakeover()
   renderPerms()
@@ -232,7 +236,11 @@ $('tkSave').onclick = async () => {
 init()
 // 设置页已经开着时，右键菜单再次要求配置：切到设置界面
 window.addEventListener('hashchange', () => {
-  if (location.hash === '#settings') init()
+  if (location.hash === '#settings') show('settings')
+  else if (location.hash === '#audio') {
+    show('main')
+    showTab('audio')
+  }
 })
 
 // ---------- 操作反馈：按钮按下有变化，设置改了有“已保存”提示 ----------

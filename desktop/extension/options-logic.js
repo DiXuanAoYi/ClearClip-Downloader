@@ -11,6 +11,8 @@ const ccOptions = (() => {
     'takeover',
     'noteLimit',
     'transCfg',
+    'writeCfg',
+    'videoCfg',
     'learnPrefs',
     'shotEngine',
   ]
@@ -20,7 +22,7 @@ const ccOptions = (() => {
     { id: 'subCache', label: '双语字幕缓存', keys: ['subLayerCache'], cache: true },
     { id: 'transCache', label: '网页翻译缓存', keys: ['transCache'], cache: true },
     { id: 'hlData', label: '网页高亮与批注', keys: ['hlData'], cache: false },
-    { id: 'later', label: '稍后看清单', keys: ['later'], cache: false },
+    { id: 'tabStash', label: '标签收纳与稍后看', keys: ['tabStash', 'later'], cache: false },
     { id: 'vsumNotes', label: '视频与截图笔记', keys: ['vsumNotes'], cache: false },
     { id: 'transHistory', label: '翻译窗历史', keys: ['transHistory'], cache: true },
   ]
@@ -122,6 +124,10 @@ const ccOptions = (() => {
         const row = ensure(h)
         if (row && !row.on.includes(feat)) row.on.push(feat)
       }
+    }
+    for (const h of Array.isArray(r.unlockOn) ? r.unlockOn : []) {
+      const row = ensure(h)
+      if (row && !row.on.includes('unlock')) row.on.push('unlock')
     }
     for (const [h, pid] of Object.entries(audioCfg?.sitePresets || {})) {
       const row = ensure(h)

@@ -2,14 +2,10 @@
 ;(() => {
   const $ = (id) => document.getElementById(id)
   const OPT = globalThis.ccOptions
-  const FEAT_LABELS = {
-    floatBtn: '视频悬浮下载按钮',
+  const SITE_RULE_LABELS = {
+    floatButton: '视频下载按钮',
+    video: '播放增强',
     hoverZoom: '图片悬停放大',
-    videoCtrl: '视频倍速与播放增强',
-    audioFx: '实时音效与响度标准化',
-    webTrans: '网页双语翻译',
-    selBar: '划词工具条与高亮',
-    writing: 'AI 写作助手',
     unlock: '解除复制/右键限制',
   }
 
@@ -22,26 +18,35 @@
 
   function renderFeatures() {
     const f = typeof normalizeFeatures === 'function' ? normalizeFeatures(allStore.features) : allStore.features || {}
+    const list = typeof FEATURES !== 'undefined' && Array.isArray(FEATURES) ? FEATURES : []
     const box = $('featList')
     box.replaceChildren()
-    for (const [k, label] of Object.entries(FEAT_LABELS)) {
+    for (const item of list) {
       const tile = document.createElement('label')
       tile.className = 'opt-tile'
       const top = document.createElement('div')
       top.className = 'row spread'
       const b = document.createElement('b')
-      b.textContent = label
+      b.textContent = item.name
       const chk = document.createElement('input')
       chk.type = 'checkbox'
-      chk.checked = !!f[k]
+      chk.checked = !!f[item.id]
       chk.onchange = async () => {
-        const next = { ...f, [k]: chk.checked }
+        const cur = typeof normalizeFeatures === 'function' ? normalizeFeatures(allStore.features) : { ...(allStore.features || {}) }
+        const next = { ...cur, [item.id]: chk.checked }
         await api.storage.local.set({ features: next })
         allStore.features = next
-        setMsg(`已${chk.checked ? '开启' : '关闭'}「${label}」`, 'ok')
+        setMsg(`已${chk.checked ? '开启' : '关闭'}「${item.name}」`, 'ok')
       }
       top.append(b, chk)
       tile.append(top)
+      if (item.desc) {
+        const d = document.createElement('span')
+        d.className = 'mute'
+        d.style.fontSize = '11.5px'
+        d.textContent = item.desc
+        tile.append(d)
+      }
       box.append(tile)
     }
   }
@@ -60,14 +65,14 @@
       for (const x of r.off) {
         const s = document.createElement('span')
         s.className = 'pill'
-        s.textContent = x
+        s.textContent = SITE_RULE_LABELS[x] || x
         tdOff.append(s)
       }
       const tdOn = document.createElement('td')
       for (const x of r.on) {
         const s = document.createElement('span')
         s.className = 'pill'
-        s.textContent = x
+        s.textContent = SITE_RULE_LABELS[x] || x
         tdOn.append(s)
       }
       const tdAu = document.createElement('td')
@@ -82,6 +87,7 @@
           if (!sr[grp]) continue
           for (const k of Object.keys(sr[grp])) sr[grp][k] = (sr[grp][k] || []).filter((h) => h.toLowerCase() !== r.host)
         }
+        if (Array.isArray(sr.unlockOn)) sr.unlockOn = sr.unlockOn.filter((h) => String(h || '').toLowerCase() !== r.host)
         const ac = allStore.audioCfg ? JSON.parse(JSON.stringify(allStore.audioCfg)) : null
         if (ac?.sitePresets) delete ac.sitePresets[r.host]
         const patch = { siteRules: sr, ...(ac ? { audioCfg: ac } : {}) }

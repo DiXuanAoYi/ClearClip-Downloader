@@ -79,6 +79,7 @@ async function openSetup() {
 }
 
 api.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (!['cc-link', 'cc-media', 'cc-page'].includes(info.menuItemId)) return
   const page = info.pageUrl || tab?.url || ''
   let shown = ''
   try {
@@ -116,8 +117,8 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     await menuResult(tab, !pairing, shown, pairing ? '第一次使用：请在电脑上点“允许”完成配对' : shortUrl(shown), r.fileNames?.[0])
   } catch (e) {
     // 还没填端口和令牌：直接打开设置页，不让用户对着没反应的菜单猜原因
-    if (e.code === 'unconfigured') await openSetup()
-    await menuResult(tab, false, shown, e.message)
+    if (e?.code === 'unconfigured') await openSetup()
+    await menuResult(tab, false, shown, String(e?.message || e || '操作失败'))
   }
 })
 
@@ -358,15 +359,19 @@ async function enrich(tabId, item) {
 
 api.webRequest.onResponseStarted.addListener(
   async (d) => {
-    if (d.tabId < 0 || d.statusCode >= 400) return
-    const h = {}
-    for (const x of d.responseHeaders || []) h[x.name.toLowerCase()] = x.value || ''
-    const media = classifyMedia(d.url, h['content-type'], h['content-length'], h['content-range'])
-    if (!media) return
-    const item = { url: d.url, kind: media.kind, size: media.size, at: Date.now() }
-    await addSniffed(d.tabId, item)
-    await paintBadge(d.tabId)
-    enrich(d.tabId, item)
+    try {
+      if (d.tabId < 0 || d.statusCode >= 400) return
+      const h = {}
+      for (const x of d.responseHeaders || []) h[x.name.toLowerCase()] = x.value || ''
+      const media = classifyMedia(d.url, h['content-type'], h['content-length'], h['content-range'])
+      if (!media) return
+      const item = { url: d.url, kind: media.kind, size: media.size, at: Date.now() }
+      await addSniffed(d.tabId, item)
+      await paintBadge(d.tabId)
+      enrich(d.tabId, item)
+    } catch (e) {
+      logErr('onResponseStarted', e)
+    }
   },
   { urls: ['<all_urls>'] },
   ['responseHeaders'],
@@ -374,12 +379,18 @@ api.webRequest.onResponseStarted.addListener(
 
 // 换了页面：清空这个标签页之前的记录
 api.tabs.onUpdated.addListener(async (tabId, change) => {
-  if (change.status === 'loading' && change.url) {
-    await clearSniffed(tabId)
-    await paintBadge(tabId)
+  try {
+    if (change.status === 'loading' && change.url) {
+      await clearSniffed(tabId)
+      await paintBadge(tabId)
+    }
+  } catch (e) {
+    logErr('tabs.onUpdated', e)
   }
 })
-api.tabs.onRemoved.addListener((tabId) => clearSniffed(tabId))
+api.tabs.onRemoved.addListener((tabId) => {
+  clearSniffed(tabId).catch((e) => logErr('tabs.onRemoved', e))
+})
 
 ensureAlarm()
 pollOnce().catch(() => {})

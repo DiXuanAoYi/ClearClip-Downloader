@@ -107,6 +107,8 @@ const ccDirectAI = (() => {
       ...Object.entries(extraHeaders).map(([h, v]) => ({ header: h, operation: 'set', value: String(v) })),
     ]
     try {
+      const cond = { urlFilter: `||${host}/`, resourceTypes: ['xmlhttprequest'] }
+      if (api?.runtime?.id) cond.initiatorDomains = [api.runtime.id]
       await dnr.updateSessionRules({
         removeRuleIds: [DNR_RULE_ID],
         addRules: [
@@ -114,7 +116,7 @@ const ccDirectAI = (() => {
             id: DNR_RULE_ID,
             priority: 100,
             action: { type: 'modifyHeaders', requestHeaders },
-            condition: { urlFilter: `||${host}/`, resourceTypes: ['xmlhttprequest'] },
+            condition: cond,
           },
         ],
       })

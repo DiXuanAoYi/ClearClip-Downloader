@@ -18,8 +18,10 @@
     { id: 'transbox', label: '打开独立多引擎翻译窗', keys: 'transbox 翻译窗' },
     { id: 'md', label: '保存当前网页为 Markdown（分栏预览 / 图文 ZIP）', keys: 'markdown md save 保存 网页' },
     { id: 'collage', label: '打开拼图与标注工作台', keys: 'collage stitch 拼图 拼接 编辑' },
-    { id: 'later', label: '把当前网页加入「稍后看」', keys: 'later bookmark 稍后看 收藏' },
-    { id: 'openLater', label: '打开「稍后看」全屏管理页', keys: 'later manager 稍后看 管理' },
+    { id: 'stashWindow', label: '收起当前窗口全部标签页到标签收纳', keys: 'stash tabs window 收起 标签页 内存' },
+    { id: 'openTabStash', label: '打开「标签收纳」全屏工作台', keys: 'stash tabs later manager 标签 收纳 稍后看 工作台' },
+    { id: 'later', label: '把当前网页加入「标签收纳 / 稍后看」', keys: 'later bookmark stash 稍后看 收纳 收藏' },
+    { id: 'writing', label: '打开 AI 写作浮窗', keys: 'writing ai rewrite 写作 改写 润色' },
     { id: 'openHighlights', label: '打开「网页高亮与批注」管理页', keys: 'highlights notes 高亮 批注 摘录' },
     { id: 'openOptions', label: '打开扩展全屏设置中心', keys: 'options settings config 设置 备份' },
   ]
@@ -52,9 +54,16 @@
   globalThis.__ccCmdPaletteStop = stop
 
   async function runCmd(cmd) {
-    stop()
+    document.removeEventListener('keydown', onKey, true)
+    bg.remove()
+    globalThis.__ccCmdPaletteStop = null
     const r = await send({ type: 'cc-cmd-exec', cmd: cmd.id })
-    if (!r.ok && r.error) toast(ui, r.error, true, 2200)
+    if (!r.ok && r.error) {
+      toast(ui, r.error, true, 2200)
+      setTimeout(() => ui.remove(), 2400)
+    } else {
+      ui.remove()
+    }
   }
 
   function render() {

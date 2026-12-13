@@ -110,7 +110,44 @@ async function getLater() {
   return Array.isArray(later) ? later : []
 }
 
-const saveLater = (list) => api.storage.local.set({ later: list })
+async function saveLater(list) {
+  const arr = Array.isArray(list) ? list : []
+  if (typeof ccTabStash !== 'undefined') {
+    let st = await ccTabStash.loadState()
+    const byKey = new Map()
+    for (const x of arr) byKey.set(laterKey(x.url), x)
+    // 保留已有条目的分类/打开次数等扩展字段，同步删除、已看、标签、备注与标题修改
+    const nextItems = []
+    const seenKeys = new Set()
+    for (const it of st.items) {
+      const k = laterKey(it.url)
+      const matched = byKey.get(k)
+      if (!matched) continue
+      seenKeys.add(k)
+      nextItems.push({
+        ...it,
+        title: matched.title !== undefined ? String(matched.title).slice(0, 200) : it.title,
+        seen: !!matched.seen,
+        tags: cleanLaterTags(matched.tags),
+        note: String(matched.note || '').slice(0, 500),
+      })
+    }
+    st = { ...st, items: nextItems }
+    // 若 list 中包含 tabStash 里尚无的新条目，补入默认收集箱
+    const extra = arr.filter((x) => !seenKeys.has(laterKey(x.url)))
+    if (extra.length) {
+      const r = ccTabStash.addItems(
+        st,
+        extra.map((x) => ({ url: x.url, title: x.title, favIconUrl: x.icon, tags: x.tags, note: x.note })),
+        { catId: ccTabStash.INBOX_ID, dedupeMode: 'merge' },
+      )
+      st = r.state
+    }
+    await ccTabStash.saveState(st)
+    return
+  }
+  await api.storage.local.set({ later: arr })
+}
 
 /** 加进稍后看列表（发送前去掉追踪参数）。返回 { added, invalid }。 */
 async function addLater(item) {
