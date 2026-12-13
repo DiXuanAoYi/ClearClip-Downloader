@@ -85,14 +85,6 @@ export function idFor(tab?: ToolboxTab, tool?: string, aiMode?: string, section?
   }
 }
 
-/** 工具箱首页的四张快捷卡：剪辑、截图、转 GIF、压缩视频。 */
-export const QUICK_CARDS: { id: string; sub: string; icon: string }[] = [
-  { id: 'edit', sub: '时间线剪辑', icon: 'M3 6h18v12H3zM8 6v12M16 6v12' },
-  { id: 'frame', sub: '从视频截取画面', icon: 'M4 8h3l2-3h6l2 3h3v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z' },
-  { id: 'gif', sub: '片段转动图', icon: 'M4 6h16v12H4zM9 10v4M9 10h2M9 12h1.5M14 10v4' },
-  { id: 'compress', sub: '缩小体积', icon: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' },
-]
-
 export function matches(t: ToolDef, q: string): boolean {
   const s = q.trim().toLowerCase()
   if (!s) return true

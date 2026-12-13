@@ -316,4 +316,29 @@ const imgs = [
   assert.equal(C.hitCalloutTail({ x: 42, y: 81 }, swOff, 14), false)
 }
 
+// ---- 对比分屏多分割线精确命中与斜切反算（修复非中间分割线偏移 Bug）
+{
+  const cmpH = { style: 'split-h', x: 100, y: 50, w: 800, h: 400, splits: [0.25, 0.75] }
+  assert.equal(C.hitCompareDivider({ x: 300, y: 200 }, cmpH, 0, 16), 0)
+  assert.equal(C.hitCompareDivider({ x: 700, y: 200 }, cmpH, 0, 16), 1)
+  assert.equal(C.hitCompareDivider({ x: 500, y: 200 }, cmpH, 0, 16), -1)
+
+  const cmpV = { style: 'split-v', x: 100, y: 50, w: 800, h: 400, splits: [0.3, 0.7] }
+  assert.equal(C.hitCompareDivider({ x: 400, y: 170 }, cmpV, 0, 16), 0)
+  assert.equal(C.hitCompareDivider({ x: 400, y: 330 }, cmpV, 0, 16), 1)
+
+  const cmpD = { style: 'diagonal', x: 100, y: 50, w: 800, h: 400, splits: [0.25, 0.5, 0.75] }
+  const diagTilt = cmpD.h * 0.22
+  for (const [idx, sp] of [0.25, 0.5, 0.75].entries()) {
+    // 顶部、中部、底部三点均精准命中对应斜线，且反算比例与原 sp 严格一致
+    for (const ty of [0, 0.5, 1]) {
+      const py = cmpD.y + cmpD.h * ty
+      const px = cmpD.x + cmpD.w * sp + diagTilt * (1 - 2 * ty)
+      assert.equal(C.hitCompareDivider({ x: px, y: py }, cmpD, 0, 14), idx)
+      const inv = C.computeCompareSplitRatio({ x: px, y: py }, cmpD, 0)
+      assert.ok(Math.abs(inv - sp) < 1e-6, `diagonal inverse ratio mismatch: ${inv} vs ${sp}`)
+    }
+  }
+}
+
 console.log('extension-collage: ok')

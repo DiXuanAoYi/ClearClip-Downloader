@@ -368,8 +368,15 @@ function onWinOpen(v: boolean) {
 function onBar(v: string | number | boolean) {
   void toggleBar(!!v)
 }
+async function onAudioSourceChange() {
+  window.clearTimeout(timer)
+  await save()
+  if (st.value.audio) await refresh()
+}
 async function audioOn() {
   try {
+    window.clearTimeout(timer)
+    await save()
     st.value = await api.audioStart()
   } catch (e) {
     ElMessage.error(errorText(e))
@@ -458,7 +465,7 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
     <section v-if="form.mode === 'voice'" class="card">
       <h3>1. 听什么</h3>
       <div class="row">
-        <el-radio-group v-model="form.audioSource">
+        <el-radio-group v-model="form.audioSource" @change="onAudioSourceChange">
           <el-radio-button value="system">电脑正在播放的声音</el-radio-button>
           <el-radio-button value="mic">麦克风</el-radio-button>
         </el-radio-group>

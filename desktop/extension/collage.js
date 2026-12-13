@@ -59,7 +59,17 @@
     annoSize: 12,
     mosaicKind: 'pixel', // 'pixel' | 'blur'
     annotations: [],
-    selAnnoId: null,
+    _selAnnoId: null,
+    get selAnnoId() {
+      return this._selAnnoId
+    },
+    set selAnnoId(v) {
+      this._selAnnoId = v || null
+      if (this._selAnnoId) {
+        this.selId = null
+        this.selIds = []
+      }
+    },
     badgeNext: 1,
     textModal: null, // { id, x, y, isNew }
     // 自动排版参数
@@ -664,16 +674,16 @@
     const itemParts = st.items.map((it) => {
       const c = it.crop ? `${it.crop.x},${it.crop.y},${it.crop.w},${it.crop.h}` : ''
       const f = it.filter ? `${it.filter.brightness},${it.filter.contrast},${it.filter.saturate},${it.filter.hue},${it.filter.blur},${it.filter.grayscale},${it.filter.sepia},${it.filter.invert}` : ''
-      return `${it.id}:${it.visible !== false ? 1 : 0}:${it.bmp ? 1 : 0}:${it.w}x${it.h}:${it.rot || 0}:${it.flipX ? 1 : 0}${it.flipY ? 1 : 0}:${it.fit || ''}:${it.zoom || 1}:${it.panX || 0},${it.panY || 0}:${it.opacity ?? 1}:${it.label || ''}:${c}:${f}`
+      return `${it.id}:${it.visible !== false ? 1 : 0}:${it.bmp ? 1 : 0}:${it.w}x${it.h}:${it.rot || 0}:${it.flipX ? 1 : 0}${it.flipY ? 1 : 0}:${it.fit || ''}:${it.zoom || 1}:${it.panX || 0},${it.panY || 0}:${it.opacity ?? 1}:${it.blend || ''}:${it.label || ''}:${c}:${f}`
     }).join('|')
     const boxParts = (L.boxes || []).map((b) => `${b.id}@${b.x},${b.y},${b.w},${b.h},${b.fit || ''}`).join('|')
     const cmpPart = st.workMode === 'compare'
-      ? `cmp:${st.compareStyle || ''}:${st.compareDir || ''}:${(st.compareSplits || [st.compareSplit]).join(',')}:${st.compareLabelStyle || ''}:${(st.compareLabels || []).join(',')}`
+      ? `cmp:${st.compareStyle || ''}:${st.compareDir || ''}:${st.compareCount || ''}:${(st.compareSplits || [st.compareSplit]).join(',')}:${st.compareLabelStyle || ''}:${st.compareLabelPos || ''}:${st.compareLabelA || ''}:${st.compareLabelB || ''}:${st.compareLineColor || ''}:${st.compareLineW || ''}:${st.compareSyncOn ? 1 : 0}:${st.compareSyncZoom || 1}:${st.compareSyncPanX || 0},${st.compareSyncPanY || 0}:${(st.compareLabels || []).join(',')}`
       : ''
     return [
       L.canvasW, L.canvasH,
       st.workMode, st.bgType, st.bg, st.bgGrad, st.bgPattern, st.bgPatternColor, st.bgPatternGap,
-      st.frameStyle, st.frameColor, st.frameWidth, st.radius, st.shadow, st.borderWidth, st.borderColor, st.showLabel ? 1 : 0,
+      st.frameStyle, st.frameColor, st.frameWidth, st.radius, st.shadow, st.borderWidth, st.borderColor, st.imgBorderW || 0, st.imgBorderColor || '', st.imgShadow || 0, st.showLabel ? 1 : 0,
       st.mockupStyle, st.mockupPadding, st.mockupRadius, st.mockupShadow, st.mockupBorder !== false ? 1 : 0, st.mockupTitle || '',
       mk.totalW, mk.totalH, mk.contentX, mk.contentY,
       st.headerText || '', st.headerRight || '', st.headerSub || '', st.headerAlign || '', st.headerSize || '', st.headerColor || '', st.headerBg || '',
@@ -1579,6 +1589,7 @@
     imgs.slice(0, 60).forEach((src, i) => {
       const btn = document.createElement('button')
       btn.type = 'button'
+      btn.className = 'st-asset-card'
       btn.title = `点击追加：${src.name || src.url}`
       const im = document.createElement('img')
       im.referrerPolicy = 'no-referrer'
@@ -2923,37 +2934,6 @@
       return
     }
 
-    // 对比分屏 2.0：支持拖动任意一条分割线（N-1 条）
-    if (st.workMode === 'compare' && st.tool === 'select' && st.layout.compare && ['split-h', 'split-v', 'diagonal'].includes(st.layout.compare.style)) {
-      const cmp = st.layout.compare
-      const sy = cmp.y + (st.layout.headerH || 0)
-      const tol = Math.max(18, 22 / (st.viewScale || 1))
-      const splits = Array.isArray(cmp.splits) && cmp.splits.length ? cmp.splits : [cmp.split ?? 0.5]
-      let hitIdx = -1
-      let bestDist = Infinity
-      for (let i = 0; i < splits.length; i++) {
-        const sp = splits[i]
-        let dist = Infinity
-        if (cmp.style === 'split-h' && pt.y >= sy && pt.y <= sy + cmp.h) {
-          dist = Math.abs(pt.x - (cmp.x + cmp.w * sp))
-        } else if (cmp.style === 'split-v' && pt.x >= cmp.x && pt.x <= cmp.x + cmp.w) {
-          dist = Math.abs(pt.y - (sy + cmp.h * sp))
-        } else if (cmp.style === 'diagonal' && pt.y >= sy && pt.y <= sy + cmp.h) {
-          const cx = cmp.x + cmp.w * 0.5 + (sp - 0.5) * (cmp.w + cmp.h)
-          dist = Math.abs(pt.x - cx) * 0.6
-        }
-        if (dist <= tol && dist < bestDist) {
-          bestDist = dist
-          hitIdx = i
-        }
-      }
-      if (hitIdx >= 0) {
-        st.drag = { kind: 'compare-split', splitIdx: hitIdx, startPt: pt }
-        $('cCanvas').setPointerCapture?.(e.pointerId)
-        return
-      }
-    }
-
     // 标注绘制工具（全局智能捕捉起笔点）
     if (st.tool !== 'select') {
       const id = `anno_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
@@ -3501,6 +3481,20 @@
     }
     st.selAnnoId = null
 
+    // 对比分屏 2.0：放在标注命中检测之后，避免选中/拖动标注时穿透到底层分割线
+    if (st.workMode === 'compare' && st.tool === 'select' && st.layout.compare && ['split-h', 'split-v', 'diagonal'].includes(st.layout.compare.style)) {
+      const cmp = st.layout.compare
+      const tol = Math.max(18, 22 / (st.viewScale || 1))
+      const hitIdx = C.hitCompareDivider ? C.hitCompareDivider(pt, cmp, st.layout.headerH || 0, tol) : -1
+      if (hitIdx >= 0) {
+        st.drag = { kind: 'compare-split', splitIdx: hitIdx, startPt: pt }
+        $('cCanvas').setPointerCapture?.(e.pointerId)
+        renderList()
+        recomputeAndDraw()
+        return
+      }
+    }
+
     // 自由模式：先检查当前单选图层的旋转/8 方向缩放手柄
     if (st.workMode === 'free' && st.selId && st.selIds.length <= 1) {
       const selBox = st.layout.boxes.find((b) => b.id === st.selId)
@@ -3681,6 +3675,17 @@
         if (changed) {
           st.hoverPenHandle = nextHover
           scheduleDraw()
+        }
+      } else if (st.tool === 'select' && st.workMode === 'compare' && st.layout?.compare && C.hitCompareDivider) {
+        const cmp = st.layout.compare
+        const tol = Math.max(18, 22 / (st.viewScale || 1))
+        const hitAnno = C.hitAnnotation(pt, st.annotations, Math.max(8, 10 / (st.viewScale || 1)), { skipLocked: true })
+        const hitIdx = hitAnno ? -1 : C.hitCompareDivider(pt, cmp, st.layout.headerH || 0, tol)
+        const cv = $('cCanvas')
+        if (cv) {
+          cv.style.cursor = hitIdx >= 0
+            ? (cmp.style === 'split-v' ? 'ns-resize' : 'ew-resize')
+            : 'pointer'
         }
       } else if (st.smartGuides !== false && !NON_SNAP_HOVER_TOOLS.has(st.tool)) {
         applySnapFeedback(snapPointGlobal(pt))
@@ -3873,23 +3878,23 @@
     if (st.drag.kind === 'compare-split') {
       const cmp = st.layout.compare
       if (!cmp) return
-      const sy = cmp.y + (st.layout.headerH || 0)
-      let ratio = 0.5
-      if (cmp.style === 'split-h') ratio = (pt.x - cmp.x) / Math.max(1, cmp.w)
-      else if (cmp.style === 'split-v') ratio = (pt.y - sy) / Math.max(1, cmp.h)
-      else ratio = 0.5 + (pt.x - (cmp.x + cmp.w * 0.5)) / Math.max(1, cmp.w + cmp.h)
+      const ratio = C.computeCompareSplitRatio
+        ? C.computeCompareSplitRatio(pt, cmp, st.layout.headerH || 0)
+        : 0.5
       const idx = st.drag.splitIdx || 0
       const splits = [...(st.compareSplits || [st.compareSplit])]
       const lo = idx === 0 ? 0.04 : splits[idx - 1] + 0.04
       const hi = idx === splits.length - 1 ? 0.96 : splits[idx + 1] - 0.04
-      splits[idx] = Math.max(lo, Math.min(hi, Math.round(ratio * 100) / 100))
+      splits[idx] = Math.max(lo, Math.min(hi, Math.round(ratio * 1000) / 1000))
       st.compareSplits = splits
       st.compareSplit = splits[0] ?? 0.5
+      cmp.splits = splits
+      cmp.split = st.compareSplit
       if (idx === 0 && $('cCompareSplit')) {
         $('cCompareSplit').value = String(Math.round(st.compareSplit * 100))
         $('cCompareSplitVal').textContent = `${Math.round(st.compareSplit * 100)}%`
       }
-      scheduleLayoutDraw()
+      scheduleDraw()
       return
     }
 
@@ -5389,7 +5394,10 @@
     $('cFltBlur').onchange = () => (pushHistory(), renderList())
     $('cBlendMode').onchange = () => {
       const it = st.items.find((x) => x.id === st.selId)
-      if (!it) return
+      if (!it) {
+        cMsg('请先选中一张图片图层再切换混合模式', 'warn')
+        return
+      }
       it.blend = $('cBlendMode').value
       pushHistory()
       recomputeAndDraw()

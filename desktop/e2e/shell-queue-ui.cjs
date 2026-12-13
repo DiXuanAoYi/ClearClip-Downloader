@@ -177,21 +177,16 @@ const mkInit = (lang, theme) => `
     await p2.close()
   }
 
-  // 4. 工具箱首页：四张快捷卡直达；禁用原因；英文搜索
+  // 4. 工具箱首页：已移除顶部常用工具与底部处理进度；侧栏切工具 + 禁用原因
   for (const [vp, tag] of [[{ width: 1280, height: 800 }, '1280'], [{ width: 900, height: 700 }, '900x700']]) {
     for (const scheme of ['dark', 'light']) {
       const page = await open('tools', vp, { scheme })
       if (scheme === 'dark' && tag === '1280') {
-        const ids = await page.locator('.qcard').evaluateAll((b) => b.map((e) => e.getAttribute('data-testid')))
-        ok('四张快捷卡：剪辑/截图/GIF/压缩', ids.join() === 'quick-edit,quick-frame,quick-gif,quick-compress', ids.join())
-        await page.locator('[data-testid="quick-gif"]').click()
+        ok('已移除顶部“常用工具”快捷卡与底部“处理进度”', (await page.locator('.qcard').count()) === 0 && (await page.locator('.joblist').count()) === 0)
+        await page.locator('.tbs .item', { hasText: '转 GIF' }).click()
         await page.waitForTimeout(300)
-        ok('点“转 GIF”卡直达该工具', (await page.locator('.qcard.on').getAttribute('data-testid')) === 'quick-gif' && (await page.locator('.tbs .item.on').innerText()).includes('GIF'))
-        await page.locator('[data-testid="quick-frame"]').focus()
-        await page.keyboard.press('Enter')
-        await page.waitForTimeout(300)
-        ok('键盘 Enter 触发快捷卡', (await page.locator('.qcard.on').getAttribute('data-testid')) === 'quick-frame')
-        await page.locator('[data-testid="quick-compress"]').click()
+        ok('侧栏点“转 GIF”切到该工具', (await page.locator('.tbs .item.on').innerText()).includes('GIF'))
+        await page.locator('.tbs .item', { hasText: '压缩视频' }).click()
         await page.waitForTimeout(300)
         const btn = page.locator('button', { hasText: '开始处理' }).first()
         ok('没文件时“开始处理”禁用，并说明原因', (await btn.isDisabled()) && ((await btn.getAttribute('title')) || '').includes('文件篮') && (await page.locator('[data-testid="go-hint"]').count()) === 1)

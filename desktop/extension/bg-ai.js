@@ -270,12 +270,19 @@ const ccDirectAI = (() => {
         { role: 'user', content: String(req.text || transcript) },
       ]
     }
-    if (req.kind === 'translate') {
+    if (req.kind === 'translate' || req.kind === 'webtrans') {
       const sys = customSys || `请将每条文稿准确翻译为${lang}，保持顺序与条数完全一致，输出严格 JSON 数组 ["译文1","译文2",...]`
       const arr = (req.lines || []).map((l) => String(l.text || ''))
       return [
         { role: 'system', content: sys },
         { role: 'user', content: JSON.stringify(arr) },
+      ]
+    }
+    if (req.kind === 'imgtrans') {
+      const sys = customSys || `你是图片文字识别与翻译助手。请识别图片中的所有文字块并翻译为${lang}，按阅读顺序输出严格 JSON：{"blocks":[{"text":"原文","translation":"译文","x":0.05,"y":0.05,"w":0.9,"h":0.15}]}，其中 x/y/w/h 为 0~1 的相对坐标。若图片无文字则输出 {"blocks":[]}。`
+      return [
+        { role: 'system', content: sys },
+        { role: 'user', content: `请识别并翻译这张图片里的文字为${lang}。`, image: String(req.image || '') },
       ]
     }
     if (req.kind === 'comments') {
@@ -293,7 +300,12 @@ const ccDirectAI = (() => {
     ]
   }
 
-  /** 按接口协议构造请求 URL、Headers、Body（支持 openai / openai_responses / anthropic / gemini）。 */
+  function parseDataUrl(url) {
+    const m = /^data:([^;,]+);base64,(.+)$/i.exec(String(url || '').trim())
+    return m ? { mime: m[1], data: m[2] } : null
+  }
+
+  /** 按接口协议构造请求 URL、Headers、Body（支持 openai / openai_responses / anthropic / gemini，含多模态图片）。 */
   function buildProtocolRequest(cfg, messages, temperature) {
     const base = trimSlash(cfg.url || defaultBaseUrl(cfg.protocol))
     const sysMsg = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n')
@@ -307,7 +319,12 @@ const ccDirectAI = (() => {
         temperature,
         stream: true,
         ...(sysMsg ? { instructions: sysMsg } : {}),
-        input: conv.map((m) => ({ role: m.role, content: m.content })),
+        input: conv.map((m) => ({
+          role: m.role,
+          content: m.image
+            ? [{ type: 'input_text', text: m.content }, { type: 'input_image', image_url: m.image }]
+            : m.content,
+        })),
       }
       return { url, headers, body }
     }
@@ -326,7 +343,15 @@ const ccDirectAI = (() => {
         temperature,
         stream: true,
         ...(sysMsg ? { system: sysMsg } : {}),
-        messages: conv.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
+        messages: conv.map((m) => {
+          const img = m.image ? parseDataUrl(m.image) : null
+          return {
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: img
+              ? [{ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.data } }, { type: 'text', text: m.content }]
+              : m.content,
+          }
+        }),
       }
       return { url, headers, body }
     }
@@ -339,7 +364,13 @@ const ccDirectAI = (() => {
       const headers = { 'Content-Type': 'application/json' }
       const body = {
         ...(sysMsg ? { systemInstruction: { parts: [{ text: sysMsg }] } } : {}),
-        contents: conv.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+        contents: conv.map((m) => {
+          const img = m.image ? parseDataUrl(m.image) : null
+          const parts = img
+            ? [{ inlineData: { mimeType: img.mime, data: img.data } }, { text: m.content }]
+            : [{ text: m.content }]
+          return { role: m.role === 'assistant' ? 'model' : 'user', parts }
+        }),
         generationConfig: { temperature },
       }
       return { url, headers, body }
@@ -348,7 +379,14 @@ const ccDirectAI = (() => {
     // Default: OpenAI Chat Completions
     const url = ccTrans.chatUrl(base)
     const headers = { 'Content-Type': 'application/json', ...(cfg.key ? { Authorization: `Bearer ${cfg.key}` } : {}) }
-    const body = { model: cfg.model, temperature, stream: true, messages }
+    const body = {
+      model: cfg.model,
+      temperature,
+      stream: true,
+      messages: messages.map((m) => (m.image
+        ? { role: m.role, content: [{ type: 'text', text: m.content }, { type: 'image_url', image_url: { url: m.image } }] }
+        : { role: m.role, content: m.content })),
+    }
     return { url, headers, body }
   }
 
@@ -559,10 +597,29 @@ const ccDirectAI = (() => {
       const j = extractJson(text)
       return { quotes: Array.isArray(j?.quotes) ? j.quotes : Array.isArray(j) ? j : [] }
     }
-    if (req.kind === 'translate') {
+    if (req.kind === 'translate' || req.kind === 'webtrans') {
       const j = extractJson(text)
       const arr = Array.isArray(j) ? j : Array.isArray(j?.lines) ? j.lines : []
       return { lines: (req.lines || []).map((l, i) => ({ t: l.t, text: String(arr[i]?.text ?? arr[i] ?? l.text) })) }
+    }
+    if (req.kind === 'imgtrans') {
+      const j = extractJson(text)
+      const raw = Array.isArray(j?.blocks) ? j.blocks : Array.isArray(j) ? j : []
+      const blocks = raw
+        .filter((b) => b && (b.translation || b.text))
+        .map((b, i) => ({
+          text: String(b.text || ''),
+          translation: String(b.translation || b.text || ''),
+          x: Number.isFinite(Number(b.x)) ? Number(b.x) : 0.04,
+          y: Number.isFinite(Number(b.y)) ? Number(b.y) : Math.min(0.85, 0.04 + i * 0.14),
+          w: Number.isFinite(Number(b.w)) ? Number(b.w) : 0.92,
+          h: Number.isFinite(Number(b.h)) ? Number(b.h) : 0.12,
+        }))
+      if (blocks.length) return { blocks }
+      if (text && !/^\{?\s*"?blocks"?\s*:\s*\[\s*\]\s*\}?$/.test(text)) {
+        return { blocks: [{ text: '', translation: text, x: 0.04, y: 0.04, w: 0.92, h: 0.25 }] }
+      }
+      return { blocks: [] }
     }
     return { text }
   }

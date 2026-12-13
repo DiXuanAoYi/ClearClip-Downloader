@@ -195,3 +195,30 @@ async function tidyUrl(url) {
     return url
   }
 }
+
+/** 读取扩展自身版本号（manifest.version），并自动填充页面内所有 [data-ext-ver] 徽标。 */
+function getExtVersion() {
+  try {
+    return api?.runtime?.getManifest?.()?.version || ''
+  } catch {
+    return ''
+  }
+}
+
+function renderExtVersion() {
+  if (typeof document === 'undefined') return
+  const ver = getExtVersion()
+  if (!ver) return
+  document.querySelectorAll('[data-ext-ver]').forEach((el) => {
+    el.textContent = `v${ver}`
+    if (!el.title) el.title = `清影浏览器扩展版本 v${ver}`
+  })
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', renderExtVersion, { once: true })
+  } else {
+    renderExtVersion()
+  }
+}

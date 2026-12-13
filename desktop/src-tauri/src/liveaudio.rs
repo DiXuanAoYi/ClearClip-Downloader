@@ -10,10 +10,18 @@ pub const RATE: u32 = 16_000;
 const FRAME: usize = 320; // 20 毫秒
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static SOURCE_SWITCH: AtomicBool = AtomicBool::new(false);
 static STOP: Mutex<Option<std::sync::Arc<AtomicBool>>> = Mutex::new(None);
 
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed)
+}
+
+/// 运行中切换音源（麦克风 ↔ 电脑声音）时通知采集线程热切换输入流，无需停止会话或清空记录。
+pub fn notify_source_changed() {
+    if running() {
+        SOURCE_SWITCH.store(true, Ordering::Relaxed);
+    }
 }
 
 // ---------- 纯逻辑：重采样 / 分句 / 封装 wav ----------
@@ -666,7 +674,7 @@ fn run_loop(
         seg.push(&chunk)
     };
 
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !SOURCE_SWITCH.load(Ordering::Relaxed) {
         match rx.recv_timeout(Duration::from_millis(120)) {
             Ok(chunk) => {
                 let mut ready = handle(chunk, &mut seg);
@@ -751,57 +759,69 @@ mod win {
     use std::sync::mpsc;
 
     /// 采集：`system` 抓电脑正在播放的声音（输出设备的环回），`mic` 抓默认麦克风；声音块转成 16 kHz 单声道送进主循环。
+    /// 运行中若收到 `SOURCE_SWITCH` 信号，则自动释放旧采集流并按最新设置重建新流。
     pub fn run(app: &tauri::AppHandle, st: &Arc<crate::AppState>, stop: &Arc<AtomicBool>) -> AppResult<()> {
-        let host = cpal::default_host();
-        let mic = st.settings_raw().live.audio_source == "mic";
-        let (dev, cfg) = if mic {
-            let dev = host.default_input_device().ok_or_else(|| AppError::msg("找不到麦克风。"))?;
-            let cfg = dev.default_input_config().map_err(|e| AppError::msg(format!("读取麦克风失败：{e}")))?;
-            (dev, cfg)
-        } else {
-            let dev = host.default_output_device().ok_or_else(|| AppError::msg("找不到正在播放声音的设备。"))?;
-            let cfg = dev.default_output_config().map_err(|e| AppError::msg(format!("读取声音设备失败：{e}")))?;
-            (dev, cfg)
-        };
-        let (ch, rate) = (cfg.channels() as usize, cfg.sample_rate().0);
-        let (tx, rx) = mpsc::channel::<Vec<f32>>();
-        let err = |e| log::warn!("声音采集出错：{e}");
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_input_stream(&cfg.clone().into(), move |d: &[f32], _| drop(tx.send(mono16k(d, ch, rate))), err, None),
-            cpal::SampleFormat::I16 => dev.build_input_stream(
-                &cfg.clone().into(),
-                move |d: &[i16], _| {
-                    let f: Vec<f32> = d.iter().map(|x| f32::from(*x) / 32768.0).collect();
-                    drop(tx.send(mono16k(&f, ch, rate)))
-                },
-                err,
-                None,
-            ),
-            cpal::SampleFormat::I32 => dev.build_input_stream(
-                &cfg.clone().into(),
-                move |d: &[i32], _| {
-                    let f: Vec<f32> = d.iter().map(|x| (*x as f64 / 2_147_483_648.0) as f32).collect();
-                    drop(tx.send(mono16k(&f, ch, rate)))
-                },
-                err,
-                None,
-            ),
-            cpal::SampleFormat::U16 => dev.build_input_stream(
-                &cfg.clone().into(),
-                move |d: &[u16], _| {
-                    let f: Vec<f32> = d.iter().map(|x| (f32::from(*x) - 32768.0) / 32768.0).collect();
-                    drop(tx.send(mono16k(&f, ch, rate)))
-                },
-                err,
-                None,
-            ),
-            other => return Err(AppError::msg(format!("不支持的声音格式：{other:?}"))),
+        let mut switched = false;
+        loop {
+            SOURCE_SWITCH.store(false, Ordering::Relaxed);
+            let host = cpal::default_host();
+            let mic = st.settings_raw().live.audio_source == "mic";
+            let (dev, cfg) = if mic {
+                let dev = host.default_input_device().ok_or_else(|| AppError::msg("找不到麦克风。"))?;
+                let cfg = dev.default_input_config().map_err(|e| AppError::msg(format!("读取麦克风失败：{e}")))?;
+                (dev, cfg)
+            } else {
+                let dev = host.default_output_device().ok_or_else(|| AppError::msg("找不到正在播放声音的设备。"))?;
+                let cfg = dev.default_output_config().map_err(|e| AppError::msg(format!("读取声音设备失败：{e}")))?;
+                (dev, cfg)
+            };
+            let (ch, rate) = (cfg.channels() as usize, cfg.sample_rate().0);
+            let (tx, rx) = mpsc::channel::<Vec<f32>>();
+            let err = |e| log::warn!("声音采集出错：{e}");
+            let stream = match cfg.sample_format() {
+                cpal::SampleFormat::F32 => dev.build_input_stream(&cfg.clone().into(), move |d: &[f32], _| drop(tx.send(mono16k(d, ch, rate))), err, None),
+                cpal::SampleFormat::I16 => dev.build_input_stream(
+                    &cfg.clone().into(),
+                    move |d: &[i16], _| {
+                        let f: Vec<f32> = d.iter().map(|x| f32::from(*x) / 32768.0).collect();
+                        drop(tx.send(mono16k(&f, ch, rate)))
+                    },
+                    err,
+                    None,
+                ),
+                cpal::SampleFormat::I32 => dev.build_input_stream(
+                    &cfg.clone().into(),
+                    move |d: &[i32], _| {
+                        let f: Vec<f32> = d.iter().map(|x| (*x as f64 / 2_147_483_648.0) as f32).collect();
+                        drop(tx.send(mono16k(&f, ch, rate)))
+                    },
+                    err,
+                    None,
+                ),
+                cpal::SampleFormat::U16 => dev.build_input_stream(
+                    &cfg.clone().into(),
+                    move |d: &[u16], _| {
+                        let f: Vec<f32> = d.iter().map(|x| (f32::from(*x) - 32768.0) / 32768.0).collect();
+                        drop(tx.send(mono16k(&f, ch, rate)))
+                    },
+                    err,
+                    None,
+                ),
+                other => return Err(AppError::msg(format!("不支持的声音格式：{other:?}"))),
+            }
+            .map_err(|e| AppError::msg(format!("无法抓取声音：{e}")))?;
+            stream.play().map_err(|e| AppError::msg(format!("无法开始抓取声音：{e}")))?;
+            if switched {
+                crate::livetr::emit_state(app, if mic { "已切换到麦克风" } else { "已切换到电脑正在播放的声音" });
+            }
+            let out = run_loop(app, st, stop, &rx);
+            drop(stream);
+            if out.is_ok() && !stop.load(Ordering::Relaxed) && SOURCE_SWITCH.swap(false, Ordering::Relaxed) {
+                switched = true;
+                continue;
+            }
+            return out;
         }
-        .map_err(|e| AppError::msg(format!("无法抓取声音：{e}")))?;
-        stream.play().map_err(|e| AppError::msg(format!("无法开始抓取声音：{e}")))?;
-        let out = run_loop(app, st, stop, &rx);
-        drop(stream);
-        out
     }
 }
 

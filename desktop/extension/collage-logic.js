@@ -1598,6 +1598,61 @@
     }
   }
 
+  /** 检测画布坐标是否命中对比分屏的任意一条分割线（支持 split-h / split-v / diagonal 多分割线精确距离判定）。 */
+  function hitCompareDivider(pt, cmp, headerH = 0, tol = 20) {
+    if (!pt || !cmp || !['split-h', 'split-v', 'diagonal'].includes(cmp.style)) return -1
+    const sx = cmp.x
+    const sy = cmp.y + (headerH || 0)
+    const sw = Math.max(1, cmp.w)
+    const sh = Math.max(1, cmp.h)
+    const splits = Array.isArray(cmp.splits) && cmp.splits.length ? cmp.splits : [cmp.split ?? 0.5]
+    const diagTilt = sh * 0.22
+    let hitIdx = -1
+    let bestDist = Infinity
+    for (let i = 0; i < splits.length; i++) {
+      const sp = splits[i]
+      let dist = Infinity
+      if (cmp.style === 'split-h') {
+        const lx = sx + sw * sp
+        const dy = pt.y < sy ? sy - pt.y : pt.y > sy + sh ? pt.y - (sy + sh) : 0
+        dist = Math.hypot(pt.x - lx, dy)
+      } else if (cmp.style === 'split-v') {
+        const ly = sy + sh * sp
+        const dx = pt.x < sx ? sx - pt.x : pt.x > sx + sw ? pt.x - (sx + sw) : 0
+        dist = Math.hypot(dx, pt.y - ly)
+      } else {
+        const ax = sx + sw * sp + diagTilt
+        const ay = sy
+        const bx = sx + sw * sp - diagTilt
+        const by = sy + sh
+        const vx = bx - ax
+        const vy = by - ay
+        const len2 = vx * vx + vy * vy || 1
+        const t = Math.max(0, Math.min(1, ((pt.x - ax) * vx + (pt.y - ay) * vy) / len2))
+        dist = Math.hypot(pt.x - (ax + t * vx), pt.y - (ay + t * vy))
+      }
+      if (dist <= tol && dist < bestDist) {
+        bestDist = dist
+        hitIdx = i
+      }
+    }
+    return hitIdx
+  }
+
+  /** 根据画布坐标反算对比分屏分割线的比例值（与 diagonal 斜切渲染公式严格互逆）。 */
+  function computeCompareSplitRatio(pt, cmp, headerH = 0) {
+    if (!pt || !cmp) return 0.5
+    const sx = cmp.x
+    const sy = cmp.y + (headerH || 0)
+    const sw = Math.max(1, cmp.w)
+    const sh = Math.max(1, cmp.h)
+    if (cmp.style === 'split-h') return (pt.x - sx) / sw
+    if (cmp.style === 'split-v') return (pt.y - sy) / sh
+    const diagTilt = sh * 0.22
+    const ty = Math.max(0, Math.min(1, (pt.y - sy) / sh))
+    return (pt.x - sx - diagTilt * (1 - 2 * ty)) / sw
+  }
+
   /** 将画布点逆变换到标注的本地坐标系（处理旋转与水平/垂直镜像）。 */
   function toLocalAnnoPoint(pt, a) {
     if (!a) return pt
@@ -2637,5 +2692,7 @@
     findNearestSegmentInsert,
     clampViewportPan,
     zoomViewportAt,
+    hitCompareDivider,
+    computeCompareSplitRatio,
   }
 })()

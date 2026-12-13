@@ -269,7 +269,7 @@
     // 提交一个后台任务并等结果
     const runAi = (req) => globalThis.ccUI.aiRun(req, { interval: 500, stop: () => !globalThis.__ccShotStop, timeoutMs: 120000 })
     const retrans = async (texts) => {
-      const res = await runAi({ kind: 'webtrans', lang: cap.lang, title: document.title, context: location.hostname, lines: texts.map((t, i) => ({ t: i, text: t })) })
+      const res = await runAi({ kind: 'webtrans', lang: curLangName || cap.lang, title: document.title, context: location.hostname, lines: texts.map((t, i) => ({ t: i, text: t })) })
       const out = new Map((res.lines || []).map((l) => [l.t, l.text]))
       return texts.map((t, i) => out.get(i) || '')
     }
@@ -382,14 +382,8 @@
     }
     bClip.onclick = async () => {
       if (!blocks.length) return
-      const body = blocks.map((b) => `${b.text}
-→ ${b.translation}`).join('
-
-')
-      const r = await send({ type: 'cc-note', text: `【截图翻译】${document.title}
-${location.href}
-
-${body}` })
+      const body = blocks.map((b) => `${b.text}\n→ ${b.translation}`).join('\n\n')
+      const r = await send({ type: 'cc-note', text: `【截图翻译】${document.title}\n${location.href}\n\n${body}` })
       if (r.ok) {
         bClip.textContent = '已存摘录'
         toast(ui, r.pairing ? '请在电脑清影上点“允许”完成配对' : '已存进清影摘录', false, 2000)

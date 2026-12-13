@@ -205,9 +205,6 @@
 
     ctx.save()
     if ((it.opacity ?? 1) < 0.999) ctx.globalAlpha = Math.max(0.05, Math.min(1, it.opacity ?? 1))
-    if (it.blend && it.blend !== 'source-over') {
-      try { ctx.globalCompositeOperation = it.blend } catch { /* ignore */ }
-    }
 
     // 拍立得相纸模式：先整体绕相纸中心微倾旋转并绘制白纸 + 阴影
     if (box.polaroid) {
@@ -249,6 +246,9 @@
 
     // 裁剪图片圆角区域
     ctx.save()
+    if (it.blend && it.blend !== 'source-over') {
+      try { ctx.globalCompositeOperation = it.blend } catch { /* ignore */ }
+    }
     ctx.beginPath()
     roundedRectPath(ctx, box.x, box.y, box.w, box.h, box.polaroid ? Math.min(4, st.radius || 0) : (st.radius || 0))
     ctx.clip()
@@ -319,6 +319,51 @@
       const label = `${idx + 1}. ${it.name || ''}`.slice(0, 40)
       ctx.fillText(label, box.x + 4, box.labelY + 15, Math.max(20, box.w - 8))
     }
+  }
+
+  /** 对比分屏单槽位离屏预览缓存：拖动分割线时复用已缩放/调色的槽位图层，避免每帧重解码全分辨率大图。 */
+  const _compareSlotCache = new Map()
+  const MAX_COMPARE_SLOT_EDGE = 2048
+
+  function getCompareSlotCanvas(st, box, entry, sx, sy, sw, sh, scale, darkBg, syncZoom, syncPanX, syncPanY) {
+    if (typeof document === 'undefined' || !entry?.it?.bmp) return null
+    const rawW = Math.max(1, Math.round(sw * (scale || 1)))
+    const rawH = Math.max(1, Math.round(sh * (scale || 1)))
+    const cap = Math.min(1, MAX_COMPARE_SLOT_EDGE / Math.max(rawW, rawH))
+    const pxW = Math.max(1, Math.round(rawW * cap))
+    const pxH = Math.max(1, Math.round(rawH * cap))
+    const it = entry.it
+    const c = it.crop ? `${it.crop.x},${it.crop.y},${it.crop.w},${it.crop.h}` : ''
+    const f = it.filter ? `${it.filter.brightness},${it.filter.contrast},${it.filter.saturate},${it.filter.hue},${it.filter.blur},${it.filter.grayscale},${it.filter.sepia},${it.filter.invert}` : ''
+    const effZoom = st.compareSyncOn && (syncZoom > 1 || syncPanX !== 0 || syncPanY !== 0) ? syncZoom : (it.zoom || 1)
+    const effPanX = st.compareSyncOn && (syncZoom > 1 || syncPanX !== 0 || syncPanY !== 0) ? syncPanX : (it.panX || 0)
+    const effPanY = st.compareSyncOn && (syncZoom > 1 || syncPanX !== 0 || syncPanY !== 0) ? syncPanY : (it.panY || 0)
+    const key = [
+      it.id, it.w, it.h, it.rot || 0, it.flipX ? 1 : 0, it.flipY ? 1 : 0,
+      box.fit || it.fit || '', effZoom, effPanX, effPanY, it.opacity ?? 1, it.blend || '',
+      c, f, st.radius || 0, st.imgShadow || 0, st.imgBorderW || 0, st.imgBorderColor || '',
+      st.bg || '', darkBg ? 1 : 0,
+      box.x, box.y, box.w, box.h, sx, sy, sw, sh, pxW, pxH,
+    ].join(':')
+    let cached = _compareSlotCache.get(it.id)
+    if (cached && cached.key === key && cached.canvas) return cached.canvas
+    const cv = cached?.canvas || document.createElement('canvas')
+    if (cv.width !== pxW) cv.width = pxW
+    if (cv.height !== pxH) cv.height = pxH
+    const sctx = cv.getContext('2d')
+    if (!sctx) return null
+    sctx.save()
+    sctx.clearRect(0, 0, pxW, pxH)
+    sctx.scale(pxW / Math.max(1, sw), pxH / Math.max(1, sh))
+    sctx.translate(-sx, -sy)
+    if (st.compareSyncOn && (syncZoom > 1 || syncPanX !== 0 || syncPanY !== 0)) {
+      drawSingleImage(sctx, st, box, { ...it, zoom: syncZoom, panX: syncPanX, panY: syncPanY }, entry.idx, darkBg)
+    } else {
+      drawSingleImage(sctx, st, box, it, entry.idx, darkBg)
+    }
+    sctx.restore()
+    _compareSlotCache.set(it.id, { key, canvas: cv })
+    return cv
   }
 
   /** 绘制多图对比分屏模式（支持 2~8 张或全部、多段拉帘 / 斜切 / 并排 / 同步网格、联动缩放与动态标签）。 */
@@ -396,10 +441,12 @@
     const bounds = [0, ...splits, 1]
     const diagTilt = sh * 0.22
 
-    // 依次按裁剪带绘制第 0..N-1 张图
+    // 依次按裁剪带绘制第 0..N-1 张图（预览期走槽位离屏缓存，拖动分割线零全图重解码）
+    const activeIds = new Set()
     boxes.forEach((box, idx) => {
       const entry = byId.get(box.id)
       if (!entry || !entry.it.bmp) return
+      activeIds.add(entry.it.id)
       const b0 = bounds[idx]
       const b1 = bounds[idx + 1]
       ctx.save()
@@ -425,37 +472,54 @@
         ctx.closePath()
       }
       ctx.clip()
-      drawCmpItem(box, entry)
+      const slotCv = showOverlay && (!entry.it.blend || entry.it.blend === 'source-over')
+        ? getCompareSlotCanvas(st, box, entry, sx, sy, sw, sh, scale, darkBg, syncZoom, syncPanX, syncPanY)
+        : null
+      if (slotCv) {
+        ctx.drawImage(slotCv, sx, sy, sw, sh)
+      } else {
+        drawCmpItem(box, entry)
+      }
       ctx.restore()
     })
+    if (_compareSlotCache.size > activeIds.size + 4) {
+      for (const k of _compareSlotCache.keys()) {
+        if (!activeIds.has(k)) _compareSlotCache.delete(k)
+      }
+    }
 
-    // 绘制全部 N-1 条分割线与拖拽圆点
+    // 绘制全部 N-1 条分割线与拖拽圆点（采用双层描边替代昂贵的 shadowBlur，拖动帧率提升显著）
     const lineW = Math.max(2, Number(st.compareLineW) || 4)
     ctx.save()
-    ctx.strokeStyle = st.compareLineColor || '#ffffff'
-    ctx.lineWidth = lineW
-    ctx.shadowColor = 'rgba(0,0,0,0.45)'
-    ctx.shadowBlur = 6
     splits.forEach((sp) => {
       let hx = sx + sw * sp
       let hy = sy + sh / 2
-      ctx.beginPath()
-      if (cmp.style === 'split-h') {
-        ctx.moveTo(hx, sy)
-        ctx.lineTo(hx, sy + sh)
-      } else if (cmp.style === 'split-v') {
-        hx = sx + sw / 2
-        hy = sy + sh * sp
-        ctx.moveTo(sx, hy)
-        ctx.lineTo(sx + sw, hy)
-      } else {
-        const xTop = sx + sw * sp + diagTilt
-        const xBot = sx + sw * sp - diagTilt
-        hx = sx + sw * sp
-        hy = sy + sh / 2
-        ctx.moveTo(xTop, sy)
-        ctx.lineTo(xBot, sy + sh)
+      const buildLine = () => {
+        ctx.beginPath()
+        if (cmp.style === 'split-h') {
+          ctx.moveTo(hx, sy)
+          ctx.lineTo(hx, sy + sh)
+        } else if (cmp.style === 'split-v') {
+          hx = sx + sw / 2
+          hy = sy + sh * sp
+          ctx.moveTo(sx, hy)
+          ctx.lineTo(sx + sw, hy)
+        } else {
+          const xTop = sx + sw * sp + diagTilt
+          const xBot = sx + sw * sp - diagTilt
+          hx = sx + sw * sp
+          hy = sy + sh / 2
+          ctx.moveTo(xTop, sy)
+          ctx.lineTo(xBot, sy + sh)
+        }
       }
+      buildLine()
+      ctx.strokeStyle = 'rgba(0,0,0,0.38)'
+      ctx.lineWidth = lineW + Math.max(2, 2.5 / (scale || 1))
+      ctx.stroke()
+      buildLine()
+      ctx.strokeStyle = st.compareLineColor || '#ffffff'
+      ctx.lineWidth = lineW
       ctx.stroke()
 
       if (showOverlay) {
@@ -467,8 +531,6 @@
         ctx.strokeStyle = '#0b1424'
         ctx.lineWidth = Math.max(1.5, 2 / (scale || 1))
         ctx.stroke()
-        ctx.strokeStyle = st.compareLineColor || '#ffffff'
-        ctx.lineWidth = lineW
       }
     })
     ctx.restore()

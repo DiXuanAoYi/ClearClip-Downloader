@@ -418,7 +418,7 @@ async function exportNow(frame = false) {
     if (frame) project.out = { ...project.out, kind: 'frame', fromMs: Math.round(ed.playhead.value), toMs: 0 }
     else if (project.out.kind === 'frame') project.out.kind = 'video'
     await api.mediaJobStart({ op: 'edit', project, inputs: [], outputDir: outDir.value || null })
-    ElMessage.success(frame ? `正在截取 ${msText(ed.playhead.value)} 这一帧，完成后在媒体库里。` : '已开始导出，进度见下方的“处理进度”。')
+    ElMessage.success(frame ? `正在截取 ${msText(ed.playhead.value)} 这一帧，完成后在媒体库里。` : '已开始导出，完成后将保存在媒体库。')
   } catch (e) {
     ElMessage.error(errorText(e))
   } finally {

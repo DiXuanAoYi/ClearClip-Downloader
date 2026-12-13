@@ -174,6 +174,9 @@ pub async fn save_settings(app: AppHandle, state: St<'_>, settings: Settings, ba
             log::warn!("autostart change failed: {e}");
         }
     }
+    if old.live.audio_source != s.live.audio_source {
+        crate::liveaudio::notify_source_changed();
+    }
     if old.concurrency != s.concurrency || old.per_site_concurrency != s.per_site_concurrency || old.metered_mode != s.metered_mode {
         download::schedule(&app);
     }
