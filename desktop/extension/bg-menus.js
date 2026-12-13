@@ -58,7 +58,8 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
   const id = String(info.menuItemId)
   try {
     if (id === 'cc-overview') await openOverview(tab)
-    else if (id === 'cc-vsum' || id === 'cc-vsum-sel') await startVsum(tab)
+    else if (id === 'cc-vsum') await startVsum(tab)
+    else if (id === 'cc-vsum-sel') await startVsum(tab, { selectionText: info.selectionText || '' })
     else if (id === 'cc-sublayer') await startSubLayer(tab)
     else if (id === 'cc-wt') await webTransDo(tab, 'toggle')
     else if (id === 'cc-wt-sel') await webTransDo(tab, 'selection', { text: info.selectionText || '' })
@@ -132,6 +133,20 @@ api.commands?.onCommand.addListener(async (cmd) => {
       await openTransBox(null)
     } catch (e) {
       notify('翻译窗没有打开', e.message)
+    }
+    return
+  }
+  if (['shot-translate', 'capture-area-edit', 'open-overview', 'toggle-sublayer', 'open-cmdpalette'].includes(cmd)) {
+    try {
+      const [tab] = await api.tabs.query({ active: true, currentWindow: true })
+      if (!tab?.id) return
+      if (cmd === 'shot-translate') await startShot(tab)
+      else if (cmd === 'capture-area-edit') await pageSave('shotAreaEdit', tab, '')
+      else if (cmd === 'open-overview') await openOverview(tab)
+      else if (cmd === 'toggle-sublayer') await startSubLayer(tab)
+      else if (cmd === 'open-cmdpalette') await injectFiles(tab.id, ccFiles.GROUPS.cmdpalette)
+    } catch (e) {
+      notify('快捷命令未完成', e.message)
     }
     return
   }

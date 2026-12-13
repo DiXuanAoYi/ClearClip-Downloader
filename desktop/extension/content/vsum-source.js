@@ -4,6 +4,40 @@
   if (globalThis.ccVsumSource) return
   const V = globalThis.ccVsum
 
+  // MAIN-world 被动拦截缓存：复用播放器自身已带 PO Token / WBI 签名的字幕数据，避免重拉 1MB HTML
+  const cap = { yt: null, bili: null, subs: new Map() }
+  window.addEventListener('cc-vsum-cap-data', (ev) => {
+    try {
+      const d = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail
+      if (!d || typeof d !== 'object') return
+      if (d.kind === 'yt-player') cap.yt = d
+      else if (d.kind === 'bili-state') cap.bili = d
+      else if (d.kind === 'net-sub' && d.url && d.text) {
+        cap.subs.set(d.url, { text: d.text, page: d.page || '', ts: Date.now() })
+        if (cap.subs.size > 24) cap.subs.delete(cap.subs.keys().next().value)
+      }
+    } catch {}
+  })
+  function queryMainCap() {
+    try {
+      window.dispatchEvent(new CustomEvent('cc-vsum-cap-query'))
+    } catch {}
+  }
+  function parseAnySubtitleText(text) {
+    const t = String(text || '').trim()
+    if (!t) return []
+    if (t.startsWith('{')) {
+      try {
+        const j = JSON.parse(t)
+        if (Array.isArray(j?.events)) return V.parseJson3(j)
+        if (Array.isArray(j?.body)) return V.parseBilibili(j)
+      } catch {}
+      return []
+    }
+    if (t.startsWith('<')) return V.parseTimedTextXml(t)
+    return V.parseSubtitleText(t)
+  }
+
   const getText = async (url, opt = {}) => {
     const r = await fetch(url, { credentials: 'include', ...opt })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -34,13 +68,19 @@
 
   async function loadYouTube(id, wanted) {
     const out = base('youtube')
-    // 页面里的数据在站内跳转后会过期，所以重新取一次当前网址
-    const page = V.parseYouTubePage(await getText(location.href))
+    queryMainCap()
+    let page = null
+    if (cap.yt && cap.yt.videoId === id && cap.yt.tracks?.length) {
+      page = { title: cap.yt.title, lengthSec: cap.yt.lengthSec, description: cap.yt.description, tracks: cap.yt.tracks, spoken: '' }
+    } else {
+      // 仅当 MAIN-world 未命中当前视频时才回退重拉页面 HTML
+      page = V.parseYouTubePage(await getText(location.href))
+    }
     if (page.title) out.title = page.title
-    out.durationMs = page.lengthSec * 1000
-    out.chapters = V.parseDescriptionChapters(page.description)
-    out.tracks = page.tracks
-    out.spoken = page.spoken
+    out.durationMs = (page.lengthSec || 0) * 1000
+    out.chapters = V.parseDescriptionChapters(page.description || '')
+    out.tracks = page.tracks || []
+    out.spoken = page.spoken || ''
     const pick = (wanted && page.tracks.find((t) => t.url === wanted)) || V.pickTrack(page.tracks, [], { spoken: page.spoken, title: out.title })
     if (!pick) {
       out.note = '这个视频没有字幕'
@@ -58,8 +98,23 @@
     return out
   }
 
-  /** 字幕地址有时返回 200 却是空内容；依次试 json3 → vtt → 原始格式，都读不到就返回空数组。 */
+  /** 字幕地址有时返回 200 却是空内容；优先复用已拦截的合法 PO Token 字幕，再依次试 json3 → vtt → 原始格式。 */
   async function fetchYouTubeTrack(trackUrl) {
+    try {
+      const target = new URL(trackUrl)
+      const vid = target.searchParams.get('v')
+      const lang = target.searchParams.get('lang')
+      for (const [u, rec] of [...cap.subs.entries()].reverse()) {
+        if (!u.includes('timedtext')) continue
+        try {
+          const cu = new URL(u, location.origin)
+          if (vid && cu.searchParams.get('v') !== vid) continue
+          if (lang && cu.searchParams.get('lang') && cu.searchParams.get('lang') !== lang) continue
+          const cues = parseAnySubtitleText(rec.text)
+          if (cues.length) return cues
+        } catch {}
+      }
+    } catch {}
     for (const fmt of ['json3', 'vtt', '']) {
       try {
         const url = new URL(trackUrl)
@@ -87,6 +142,11 @@
    */
   async function getSubtitleFile(url) {
     const u = String(url).replace(/^\/\//, 'https://').replace(/^http:/, 'https:')
+    for (const [cu, rec] of [...cap.subs.entries()].reverse()) {
+      if (cu.replace(/^\/\//, 'https://').replace(/^http:/, 'https:') === u) {
+        try { return JSON.parse(rec.text) } catch {}
+      }
+    }
     let lastErr
     for (const credentials of ['omit', 'include']) {
       try {
@@ -111,16 +171,28 @@
     out.durationMs = (part?.duration || info.duration || 0) * 1000
     const cid = part?.cid || info.cid
     let subs = []
-    for (const path of ['x/player/wbi/v2', 'x/player/v2']) {
+    // 优先从 MAIN-world 拦截到的已签名 wbi/v2 响应中提取字幕列表
+    for (const [u, rec] of [...cap.subs.entries()].reverse()) {
+      if (!/x\/player\/(?:wbi\/)?v2/.test(u)) continue
+      if (cid && !u.includes(String(cid)) && !u.includes(vid.id)) continue
       try {
-        const d = (await getJson(`https://api.bilibili.com/${path}?bvid=${vid.id}&cid=${cid}`)).data
-        subs = d?.subtitle?.subtitles || []
-        if (subs.length) break
-      } catch {
-        // 换下一个接口
+        const j = JSON.parse(rec.text)
+        const list = (j?.data?.subtitle?.subtitles || []).filter((s) => s && s.subtitle_url)
+        if (list.length) { subs = list; break }
+      } catch {}
+    }
+    if (!subs.length) {
+      for (const path of ['x/player/wbi/v2', 'x/player/v2']) {
+        try {
+          const d = (await getJson(`https://api.bilibili.com/${path}?bvid=${vid.id}&cid=${cid}`)).data
+          subs = (d?.subtitle?.subtitles || []).filter((s) => s && s.subtitle_url)
+          if (subs.length) break
+        } catch {
+          // 换下一个接口
+        }
       }
     }
-    out.tracks = subs.map((s) => ({ url: s.subtitle_url.replace(/^\/\//, 'https://'), lang: s.lan, name: s.lan_doc, auto: !!s.ai_type }))
+    out.tracks = subs.map((s) => ({ url: String(s.subtitle_url).replace(/^\/\//, 'https://'), lang: s.lan, name: s.lan_doc, auto: !!s.ai_type }))
     const pick = (wanted && out.tracks.find((t) => t.url === wanted)) || V.pickTrack(out.tracks, [], { title: out.title })
     if (!pick) {
       out.note = '没有取到字幕（B 站的 AI 字幕需要登录后才返回；也可能这个视频没有字幕）'
@@ -187,6 +259,48 @@
     return out
   }
 
+  function fromSelection(selText) {
+    const text = String(selText || '').trim()
+    if (!text) return loadArticle()
+    const out = base('article')
+    out.text = text
+    out.note = '使用选中的文字'
+    out.lines = text.split(/\n+/).map((s) => s.trim()).filter(Boolean).map((s) => ({ t: 0, text: s }))
+    return out
+  }
+
+  /** 通用网站兜底：检查拦截缓存和浏览器资源记录里的 .vtt / .srt 字幕流。 */
+  async function loadPerfSubtitles() {
+    const out = base('html5')
+    const v = [...document.querySelectorAll('video')].sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0]
+    if (v && Number.isFinite(v.duration)) out.durationMs = Math.round(v.duration * 1000)
+    for (const [u, rec] of [...cap.subs.entries()].reverse()) {
+      if (!/\.(?:vtt|srt)(?:\?|$)/i.test(u)) continue
+      const cues = parseAnySubtitleText(rec.text)
+      if (cues.length) {
+        out.track = '页面字幕流'
+        out.trackUrl = u
+        out.lines = V.normalizeLines(cues)
+        return out
+      }
+    }
+    try {
+      const entries = (performance.getEntriesByType?.('resource') || []).filter((e) => /\.(?:vtt|srt)(?:\?|$)/i.test(e.name)).slice(-5).reverse()
+      for (const e of entries) {
+        try {
+          const cues = parseAnySubtitleText(await getText(e.name, { credentials: 'omit' }))
+          if (cues.length) {
+            out.track = '嗅探字幕轨'
+            out.trackUrl = e.name
+            out.lines = V.normalizeLines(cues)
+            return out
+          }
+        } catch {}
+      }
+    } catch {}
+    return out
+  }
+
   // ---------- 入口 ----------
 
   /** 自动识别：先按网站，再看播放器字幕轨，最后当作文章。wanted 是想用的字幕轨网址。 */
@@ -207,6 +321,13 @@
       html = null
     }
     if (html?.lines.length) return html
+    let perf = null
+    try {
+      perf = await loadPerfSubtitles()
+    } catch {
+      perf = null
+    }
+    if (perf?.lines.length) return perf
     const hasVideo = !!(first || html?.durationMs || document.querySelector('video'))
     if (hasVideo) {
       const r = first || html || base('html5')
@@ -319,5 +440,5 @@
     return out
   }
 
-  globalThis.ccVsumSource = { load, fromText, loadArticle, loadComments }
+  globalThis.ccVsumSource = { load, fromText, loadArticle, fromSelection, loadComments }
 })()

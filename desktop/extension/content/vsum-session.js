@@ -10,6 +10,8 @@
     const outLang = (...a) => C.outLang(...a)
     const putCache = (...a) => C.putCache(...a)
     const renderProgress = (...a) => C.renderProgress(...a)
+    const renderStream = (...a) => C.renderStream?.(...a)
+    const serial = (...a) => C.serial(...a)
 
     // ---------- 会话缓存：同一份文稿的所有结果、对话，关掉再开直接带出来 ----------
     const SESS_KEEP = 40
@@ -20,15 +22,21 @@
       saveTimer = setTimeout(saveSession, 300)
     }
     async function saveSession() {
-      if (!S.data?.lines?.length) return
+      const snapData = S.data
+      if (!snapData?.lines?.length) return
       const res = { ...S.res }
       delete res.rewrite
-      const empty = !Object.values(res).some(Boolean) && !S.chat.length
-      const all = await store.get('vsumSessions', {})
-      const key = sessKey()
-      if (empty) delete all[key]
-      else all[key] = { ts: Date.now(), key, vk: V.videoKey(S.data.url || location.href), url: S.data.url || location.href, data: { res, chat: S.chat.slice(-40), style: S.prefs.style, lang: outLang(), title: S.data.title } }
-      await store.set('vsumSessions', V.pruneCache(all, SESS_KEEP, 2_500_000))
+      const chatSnap = S.chat.slice(-40)
+      const styleSnap = S.prefs.style
+      const langSnap = outLang()
+      const key = V.cacheKey(snapData.lines, 'session')
+      const empty = !Object.values(res).some(Boolean) && !chatSnap.length
+      return serial('vsumSessions', async () => {
+        const all = await store.get('vsumSessions', {})
+        if (empty) delete all[key]
+        else all[key] = { ts: Date.now(), key, vk: V.videoKey(snapData.url || location.href), url: snapData.url || location.href, data: { res, chat: chatSnap, style: styleSnap, lang: langSnap, title: snapData.title } }
+        await store.set('vsumSessions', V.pruneCache(all, SESS_KEEP, 2_500_000))
+      })
     }
     /** 取回上次的会话；摘要风格或输出语言变了，对应的结果不带。 */
     async function restoreSession(d) {
@@ -65,10 +73,12 @@
       return Object.fromEntries(Object.entries(all).filter(([, v]) => now - v.ts < JOB_FRESH))
     }
     async function setJobRec(tag, rec) {
-      const all = await jobRecs()
-      if (rec) all[tag] = rec
-      else delete all[tag]
-      await store.set('vsumJobs', all)
+      return serial('vsumJobs', async () => {
+        const all = await jobRecs()
+        if (rec) all[tag] = rec
+        else delete all[tag]
+        await store.set('vsumJobs', all)
+      })
     }
 
     /** 提交 → 轮询。cache 为 false 时不读不写缓存（问答、改写）。 */
@@ -121,6 +131,7 @@
             job.note = j.note || ''
             if (j.state !== 'running') finished = true
             if (onPartial && j.partial?.lines?.length) onPartial(j.partial)
+            if (typeof j.partial?.text === 'string' && j.partial.text && (S.data?.url || location.href) === page) renderStream(kind, j.partial.text)
             renderProgress()
           },
         })
@@ -130,7 +141,10 @@
       } finally {
         if (tag && finished) setJobRec(tag, null)
         if (S.job === job) S.job = null
-        if (!S.closed) renderProgress()
+        if (!S.closed) {
+          renderStream('', '')
+          renderProgress()
+        }
       }
     }
 

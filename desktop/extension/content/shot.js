@@ -8,7 +8,8 @@
     .box { border: 2px solid var(--acc); box-shadow: 0 0 0 9999px var(--shade); pointer-events: none; }
     .tip { left: 50%; top: 16px; transform: translateX(-50%); background: var(--fg); color: var(--bg); border-radius: 8px; padding: 6px 14px; }
     .card { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px var(--shade); font: 13px/1.5 system-ui, sans-serif; overflow: hidden; display: flex; flex-direction: column; max-height: 86vh; }
-    .bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: var(--soft); flex-wrap: wrap; }
+    .bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: var(--soft); flex-wrap: wrap; cursor: move; user-select: none; }
+    .bar select { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; padding: 2px 6px; font: inherit; font-size: 12px; }
     .bar button { border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; padding: 3px 9px; cursor: pointer; font: inherit; }
     .bar button.on { background: var(--acc); border-color: var(--acc); color: var(--onacc); }
     .bar .sp { flex: 1; }
@@ -43,37 +44,39 @@
   }
   document.addEventListener('keydown', onKey, true)
 
-  const shade = h('div', { class: 'layer shade' })
-  const tip = h('div', { class: 'layer tip', text: '拖动框选要翻译的图片文字区域，Esc 取消' })
-  ui.add(shade)
-  ui.add(tip)
-  let box = null
-  let x0 = 0
-  let y0 = 0
-  const rectOf = (e) => ({ x: Math.min(x0, e.clientX), y: Math.min(y0, e.clientY), w: Math.abs(e.clientX - x0), h: Math.abs(e.clientY - y0) })
-  const paint = (r) => (box.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`)
-
-  shade.addEventListener('mousedown', (e) => {
-    e.preventDefault()
-    x0 = e.clientX
-    y0 = e.clientY
-    tip.remove()
-    box = h('div', { class: 'layer box' })
-    ui.add(box)
-    paint({ x: x0, y: y0, w: 0, h: 0 })
-    const move = (ev) => paint(rectOf(ev))
-    const up = (ev) => {
-      shade.removeEventListener('mousemove', move)
-      shade.removeEventListener('mouseup', up)
-      const r = rectOf(ev)
-      shade.remove()
-      box.remove()
-      if (r.w < 8 || r.h < 8) return stop()
-      begin(r)
-    }
-    shade.addEventListener('mousemove', move)
-    shade.addEventListener('mouseup', up)
-  })
+  function startSelect() {
+    const shade = h('div', { class: 'layer shade' })
+    const tip = h('div', { class: 'layer tip', text: '拖动框选要翻译的图片文字区域，Esc 取消' })
+    ui.add(shade)
+    ui.add(tip)
+    let box = null
+    let x0 = 0
+    let y0 = 0
+    const rectOf = (e) => ({ x: Math.min(x0, e.clientX), y: Math.min(y0, e.clientY), w: Math.abs(e.clientX - x0), h: Math.abs(e.clientY - y0) })
+    const paint = (r) => (box.style.cssText = `left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`)
+    shade.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      x0 = e.clientX
+      y0 = e.clientY
+      tip.remove()
+      box = h('div', { class: 'layer box' })
+      ui.add(box)
+      paint({ x: x0, y: y0, w: 0, h: 0 })
+      const move = (ev) => paint(rectOf(ev))
+      const up = (ev) => {
+        shade.removeEventListener('mousemove', move)
+        shade.removeEventListener('mouseup', up)
+        const r = rectOf(ev)
+        shade.remove()
+        box.remove()
+        if (r.w < 8 || r.h < 8) return stop()
+        begin(r)
+      }
+      shade.addEventListener('mousemove', move)
+      shade.addEventListener('mouseup', up)
+    })
+  }
+  startSelect()
 
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms))
   const loadImg = (src) =>
@@ -156,9 +159,22 @@
     const bCopyO = h('button', { text: '复制原文' })
     const bNote = h('button', { text: '存为笔记' })
     const bEng = h('button', { text: '识别：视觉模型 ▾', title: '切换识别与翻译方式' })
+    const bCopyImg = h('button', { text: '复制译图', title: '把盖好译文的图片复制到剪贴板' })
     const bSave = h('button', { text: '下载译图' })
+    const bClip = h('button', { text: '存清影摘录', title: '把识别的原文与译文发送到清影摘录' })
+    const bAgain = h('button', { text: '继续框选', title: '保留当前设置，立刻框选下一块区域' })
+    const selLang = h('select', { title: '切换目标语言并重新翻译当前识别文本' })
+    const T = globalThis.ccTrans
+    if (T?.LANGS) {
+      for (const l of T.LANGS) {
+        const opt = h('option', { text: l.name })
+        opt.value = l.code
+        if (T.promptName(l.code) === cap.lang) opt.selected = true
+        selLang.appendChild(opt)
+      }
+    }
     const bClose = h('button', { text: '关闭' })
-    const bar = h('div', { class: 'bar' }, bCover, bOrig, h('span', { class: 'sp' }), bCopy, bCopyO, bNote, bEng, bSave, bClose)
+    const bar = h('div', { class: 'bar' }, bCover, bOrig, selLang, h('span', { class: 'sp' }), bCopy, bCopyO, bCopyImg, bNote, bClip, bEng, bSave, bAgain, bClose)
     const card = h('div', { class: 'layer card' }, bar, stage, status, list)
     card.style.cssText = `left:${left}px;top:${top}px;width:${cw}px`
     ui.add(card)
@@ -337,15 +353,81 @@
         toast(ui, '保存失败', true, 1800)
       }
     }
+    let curLangName = cap.lang
+    bar.addEventListener('mousedown', (ev) => {
+      if (ev.target.closest('button,select')) return
+      ev.preventDefault()
+      const sx = ev.clientX - card.offsetLeft
+      const sy = ev.clientY - card.offsetTop
+      const mm = (e) => {
+        card.style.left = `${Math.max(4, Math.min(innerWidth - 100, e.clientX - sx))}px`
+        card.style.top = `${Math.max(4, Math.min(innerHeight - 60, e.clientY - sy))}px`
+      }
+      const mu = () => {
+        window.removeEventListener('mousemove', mm)
+        window.removeEventListener('mouseup', mu)
+      }
+      window.addEventListener('mousemove', mm)
+      window.addEventListener('mouseup', mu)
+    })
+    bCopyImg.onclick = async () => {
+      try {
+        const bl = await new Promise((ok) => out.toBlob(ok, 'image/png'))
+        if (!bl) throw new Error('编码失败')
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': bl })])
+        toast(ui, '已复制译图到剪贴板', false, 1400)
+      } catch {
+        toast(ui, '复制图片失败（浏览器权限限制），请用“下载译图”', true, 2200)
+      }
+    }
+    bClip.onclick = async () => {
+      if (!blocks.length) return
+      const body = blocks.map((b) => `${b.text}
+→ ${b.translation}`).join('
+
+')
+      const r = await send({ type: 'cc-note', text: `【截图翻译】${document.title}
+${location.href}
+
+${body}` })
+      if (r.ok) {
+        bClip.textContent = '已存摘录'
+        toast(ui, r.pairing ? '请在电脑清影上点“允许”完成配对' : '已存进清影摘录', false, 2000)
+      } else {
+        toast(ui, r.error || '发送失败', true, 2200)
+      }
+    }
+    bAgain.onclick = () => {
+      if (jobId && !blocks.length) send({ type: 'cc-ai-cancel', id: jobId })
+      card.remove()
+      startSelect()
+    }
+    selLang.onchange = async () => {
+      if (!T) return
+      curLangName = T.promptName(selLang.value)
+      if (!blocks.length) return
+      selLang.disabled = true
+      try {
+        const res = await runAi({ kind: 'webtrans', lang: curLangName, title: document.title, context: location.hostname, lines: blocks.map((b, i) => ({ t: i, text: b.text })) })
+        const map = new Map((res.lines || []).map((l) => [l.t, l.text]))
+        blocks.forEach((b, i) => map.get(i) && (b.translation = map.get(i)))
+        renderList()
+        draw()
+        toast(ui, `已切换为 ${selLang.options[selLang.selectedIndex]?.text || selLang.value}`, false, 1400)
+      } catch (e) {
+        toast(ui, e.message || '切换语言重译失败', true, 2200)
+      }
+      selLang.disabled = false
+    }
     bSave.onclick = () => {
       out.toBlob((bl) => {
         if (!bl) return
         const a = document.createElement('a')
         a.href = URL.createObjectURL(bl)
-        a.download = `截图翻译-${Date.now()}.jpg`
+        a.download = `截图翻译-${Date.now()}.png`
         a.click()
         setTimeout(() => URL.revokeObjectURL(a.href), 4000)
-      }, 'image/jpeg', 0.92)
+      }, 'image/png')
     }
 
     let result

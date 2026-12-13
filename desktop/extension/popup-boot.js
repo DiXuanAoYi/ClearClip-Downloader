@@ -256,3 +256,16 @@ const WATCH = ['transCfg', 'features', 'videoCfg', 'audioCfg', 'siteRules', 'wri
 api.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && WATCH.some((k) => k in ch)) flashToast('✓ 已保存，马上生效')
 })
+
+// 截图后默认进入标注编辑台开关
+;(async () => {
+  const el = document.getElementById('capEditMode')
+  if (!el) return
+  try {
+    const { capturePostAction } = await api.storage.local.get('capturePostAction')
+    el.checked = capturePostAction === 'edit'
+  } catch {}
+  el.addEventListener('change', () => {
+    api.storage.local.set({ capturePostAction: el.checked ? 'edit' : 'save' }).catch(() => {})
+  })
+})()

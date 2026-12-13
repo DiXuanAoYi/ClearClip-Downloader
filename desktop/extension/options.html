@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>清影扩展设置中心</title>
+<link rel="stylesheet" href="popup.css" />
+<style>
+body { max-width: 1120px; margin: 0 auto; padding: 18px 22px; width: auto; }
+.opt-shell { display: grid; grid-template-columns: 210px 1fr; gap: 18px; margin-top: 14px; }
+@media (max-width: 780px) { .opt-shell { grid-template-columns: 1fr; } }
+.opt-nav { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 16px; align-self: start; }
+.opt-nav button { text-align: left; background: transparent; border: 1px solid transparent; color: var(--fg); padding: 8px 12px; border-radius: 8px; cursor: pointer; font: inherit; }
+.opt-nav button.on { background: var(--card); border-color: var(--line); color: var(--acc); font-weight: 600; }
+.opt-card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 16px 18px; margin-bottom: 14px; }
+.opt-card h2 { margin: 0 0 10px; font-size: 16px; }
+.opt-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.opt-row:first-of-type { border-top: 0; }
+.opt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.opt-tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--soft); display: flex; flex-direction: column; gap: 6px; }
+.opt-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.opt-tbl th, .opt-tbl td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.opt-bar { height: 8px; background: var(--soft); border-radius: 99px; overflow: hidden; margin-top: 4px; }
+.opt-bar > i { display: block; height: 100%; background: var(--acc); }
+.pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); margin-right: 4px; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="logo" aria-hidden="true"></span>
+    <b>清影 ClearClip 扩展设置中心</b>
+    <span class="grow"></span>
+    <input id="optSearch" type="search" placeholder="搜索设置项或域名…" style="width:240px" />
+    <a id="openPopupSettings" class="lnk" href="popup.html#settings" target="_blank">连接与翻译高级设置 ↗</a>
+  </header>
+  <div id="msg" style="margin-top:8px"></div>
+  <div id="grantBanner" class="opt-card hidden" style="margin-top:10px;border-color:var(--acc);display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div>
+      <b>一键授权 AI 接口跨域访问</b>
+      <div id="grantBannerDesc" class="mute"></div>
+    </div>
+    <span class="grow"></span>
+    <button id="grantOriginBtn" type="button">授权此接口域名</button>
+    <button id="grantAllBtn" class="sec" type="button">授权访问所有网页</button>
+  </div>
+
+  <div class="opt-shell">
+    <nav class="opt-nav" id="optNav">
+      <button type="button" data-sec="general" class="on">常规与截图</button>
+      <button type="button" data-sec="features">功能总开关</button>
+      <button type="button" data-sec="sites">站点规则总表</button>
+      <button type="button" data-sec="backup">配置备份与迁移</button>
+      <button type="button" data-sec="storage">存储空间与缓存</button>
+      <button type="button" data-sec="workbenches">快捷工作台</button>
+    </nav>
+
+    <main id="optMain">
+      <section class="opt-card" data-section="general">
+        <h2>常规与截图行为</h2>
+        <div class="opt-row">
+          <label class="row"><input id="optCapEdit" type="checkbox" /> 截图（可见区域 / 选区 / 整页）后自动进入标注与打码编辑台</label>
+        </div>
+        <div class="opt-row">
+          <div>
+            <b>全局快捷键与命令面板</b>
+            <div class="mute">默认已绑定 Alt+Shift+S（视频摘要）、Alt+J（写作）、Alt+A（网页翻译）、Alt+D（翻译窗）；其余功能（截图翻译、区域截图、媒体总览、字幕层、命令面板）可在浏览器扩展快捷键页自定义绑定。</div>
+          </div>
+          <span class="grow"></span>
+          <button id="openShortcuts" class="sec small" type="button">打开快捷键设置</button>
+        </div>
+      </section>
+
+      <section class="opt-card" data-section="features">
+        <h2>功能总开关</h2>
+        <div id="featList" class="opt-grid"></div>
+      </section>
+
+      <section class="opt-card" data-section="sites">
+        <h2>站点规则总表（黑白名单与音效预设记忆）</h2>
+        <div class="mute" style="margin-bottom:8px">汇总展示你在各网站上关闭/开启的功能规则以及按站点记住的音效预设。</div>
+        <table class="opt-tbl">
+          <thead><tr><th>域名</th><th>已关闭功能</th><th>已开启功能</th><th>音效预设</th><th>操作</th></tr></thead>
+          <tbody id="siteBody"></tbody>
+        </table>
+        <div id="siteEmpty" class="mute hidden" style="padding:10px 0">暂无任何站点级规则。</div>
+      </section>
+
+      <section class="opt-card" data-section="backup">
+        <h2>配置备份与跨设备迁移</h2>
+        <p class="mute">导出功能开关、站点规则、音效预设、字幕外观、命名模板与下载接管配置为 JSON 文件。导出时会自动剔除清影令牌、Cookie 与翻译 API 密钥，可放心保存。</p>
+        <div class="rowBtns" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btnExportCfg" class="small" type="button">导出配置 JSON</button>
+          <button id="btnImportCfg" class="sec small" type="button">导入配置 JSON</button>
+          <input id="fileImportCfg" type="file" accept=".json,application/json" style="display:none" />
+        </div>
+      </section>
+
+      <section class="opt-card" data-section="storage">
+        <h2>存储空间占用与缓存清理</h2>
+        <div class="row spread" style="margin-bottom:10px">
+          <span id="storTotal" class="mute">统计中…</span>
+          <button id="btnClearCaches" class="sec small" type="button">一键清理所有可再生缓存</button>
+        </div>
+        <div id="storList"></div>
+      </section>
+
+      <section class="opt-card" data-section="workbenches">
+        <h2>独立工作台与工具页</h2>
+        <div class="opt-grid">
+          <div class="opt-tile"><b>拼图与标注工作台</b><span class="mute">本地拼图、自由画布、标注、打码与导出</span><a class="lnk" href="overview.html?collage=1" target="_blank">打开 ↗</a></div>
+          <div class="opt-tile"><b>稍后看管理</b><span class="mute">标签、备注、筛选、批量发送与导出书签</span><a class="lnk" href="later.html" target="_blank">打开 ↗</a></div>
+          <div class="opt-tile"><b>网页高亮与批注</b><span class="mute">颜色筛选、个人批注、定位原句与同步</span><a class="lnk" href="highlights.html" target="_blank">打开 ↗</a></div>
+          <div class="opt-tile"><b>独立多引擎翻译窗</b><span class="mute">并排翻译、反译校对、历史记录与收藏</span><a class="lnk" href="transbox.html" target="_blank">打开 ↗</a></div>
+          <div class="opt-tile"><b>本地以图搜图</b><span class="mute">支持拖拽、Ctrl+V 粘贴与搜前局部裁剪</span><a class="lnk" href="search.html" target="_blank">打开 ↗</a></div>
+          <div class="opt-tile"><b>原生侧边栏工作台</b><span class="mute">常驻显示稍后看、本页高亮与快捷翻译</span><a class="lnk" href="sidepanel.html" target="_blank">独立标签打开 ↗</a></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="shared.js"></script>
+  <script src="files-manifest.js"></script>
+  <script src="features.js"></script>
+  <script src="options-logic.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

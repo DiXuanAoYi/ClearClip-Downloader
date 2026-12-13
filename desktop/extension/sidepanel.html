@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>清影侧边栏工作台</title>
+<link rel="stylesheet" href="popup.css" />
+<style>
+body { width: auto; max-width: 100%; padding: 10px 12px; }
+.sp-tabs { display: flex; gap: 4px; margin: 8px 0 10px; }
+.sp-tabs button { flex: 1; padding: 6px 4px; font-size: 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+.sp-tabs button.on { background: var(--acc); border-color: var(--acc); color: #fff; font-weight: 600; }
+.sp-card { border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 8px 10px; margin-bottom: 8px; }
+.sp-item { display: flex; gap: 6px; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12.5px; }
+.sp-item:first-child { border-top: 0; }
+.sp-item a { color: var(--fg); text-decoration: none; font-weight: 500; word-break: break-all; }
+.sp-item a:hover { color: var(--acc); }
+.sp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="logo" aria-hidden="true"></span>
+    <b>清影工作台</b>
+    <span class="grow"></span>
+    <a class="lnk" href="options.html" target="_blank">设置</a>
+  </header>
+
+  <div class="sp-tabs" id="spTabs">
+    <button type="button" data-tab="tools" class="on">工具</button>
+    <button type="button" data-tab="vsum">摘要</button>
+    <button type="button" data-tab="later">稍后看</button>
+    <button type="button" data-tab="hl">本页高亮</button>
+    <button type="button" data-tab="tr">快捷翻译</button>
+  </div>
+  <div id="spMsg" class="mute" style="margin-bottom:6px"></div>
+
+  <section id="pane-tools">
+    <div class="sp-card">
+      <div class="mute" id="curTabTitle" style="margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">当前标签页</div>
+      <div class="sp-grid">
+        <button id="actOverview" class="small" type="button">媒体总览</button>
+        <button id="actShotTrans" class="small" type="button">截图翻译</button>
+        <button id="actShotEdit" class="sec small" type="button">区域截图并标注</button>
+        <button id="actSubLayer" class="sec small" type="button">双语字幕层</button>
+        <button id="actVsum" class="sec small" type="button">视频摘要</button>
+        <button id="actWebTrans" class="sec small" type="button">网页翻译</button>
+        <button id="actCollage" class="sec small" type="button">拼图工作台</button>
+        <button id="actSaveMd" class="sec small" type="button">存为 Markdown</button>
+      </div>
+    </div>
+    <div class="sp-card">
+      <div class="row spread" style="margin-bottom:6px"><b>最近发送记录</b><button id="refreshGrabs" class="sec small" type="button">刷新</button></div>
+      <div id="grabList" class="mute">暂无记录</div>
+    </div>
+  </section>
+
+  <section id="pane-vsum" class="hidden">
+    <div class="row" style="gap:6px;margin-bottom:8px">
+      <button id="spOpenVsum" class="small" type="button" style="flex:1">在当前页打开 / 总结视频</button>
+      <button id="spRefreshVsum" class="sec small" type="button">刷新</button>
+    </div>
+    <div id="spVsumCur"></div>
+    <div class="mute" style="margin:8px 0 4px;font-size:11.5px">最近保存的摘要记录</div>
+    <div id="spVsumList"></div>
+  </section>
+
+  <section id="pane-later" class="hidden">
+    <div class="row" style="gap:6px;margin-bottom:8px">
+      <button id="spAddLater" class="small" type="button" style="flex:1">加入当前页到稍后看</button>
+      <a class="lnk" href="later.html" target="_blank">全屏管理 ↗</a>
+    </div>
+    <input id="spLaterQ" type="search" placeholder="筛选稍后看…" style="width:100%;margin-bottom:8px;box-sizing:border-box" />
+    <div id="spLaterList"></div>
+  </section>
+
+  <section id="pane-hl" class="hidden">
+    <div class="row spread" style="margin-bottom:8px">
+      <b id="spHlHead">当前网页高亮</b>
+      <a class="lnk" href="highlights.html" target="_blank">全部高亮 ↗</a>
+    </div>
+    <div id="spHlList"></div>
+  </section>
+
+  <section id="pane-tr" class="hidden">
+    <textarea id="spTrSrc" rows="4" placeholder="输入或粘贴文字（Ctrl+Enter 翻译）…" style="width:100%;box-sizing:border-box"></textarea>
+    <div class="row" style="gap:6px;margin:6px 0">
+      <select id="spTrTarget" style="flex:1"></select>
+      <button id="spTrGo" class="small" type="button">翻译</button>
+      <a class="lnk" href="transbox.html" target="_blank">大窗 ↗</a>
+    </div>
+    <div id="spTrOut"></div>
+  </section>
+
+  <script src="shared.js"></script>
+  <script src="clean-link.js"></script>
+  <script src="later.js"></script>
+  <script src="selbar-logic.js"></script>
+  <script src="trans-logic.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

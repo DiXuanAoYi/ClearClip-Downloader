@@ -3,19 +3,46 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>上传本地图片搜索</title>
+<title>以图搜图 - 清影</title>
 <link rel="stylesheet" href="popup.css" />
+<style>
+body { max-width: 760px; margin: 0 auto; padding: 18px 20px; width: auto; }
+.drop { border: 2px dashed var(--line); border-radius: 12px; padding: 18px; text-align: center; background: var(--card); cursor: pointer; margin: 12px 0; transition: border-color .15s; }
+.drop.over { border-color: var(--acc); background: var(--soft); }
+.stage { position: relative; display: inline-block; max-width: 100%; margin: 10px auto; user-select: none; }
+.stage canvas { display: block; max-width: 100%; max-height: 420px; border-radius: 8px; border: 1px solid var(--line); cursor: crosshair; }
+.rowBtns { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; align-items: center; }
+</style>
 </head>
-<body class="wide">
-  <header><span class="logo" aria-hidden="true"></span><b>上传本地图片，以图搜图</b></header>
-  <p class="mute">选一张本地图片，再点要用的搜索引擎。图片只会发给你点的那个搜索引擎，不经过清影，也不经过其他服务。各家的上传方式可能随改版失效，失效时请直接在对应网站上传。</p>
-  <input id="file" type="file" accept="image/*" />
+<body>
+  <header>
+    <span class="logo" aria-hidden="true"></span>
+    <b>本地以图搜图</b>
+    <span class="mute">支持拖拽、Ctrl+V 粘贴图片、框选局部裁剪后再搜</span>
+  </header>
+
+  <div id="drop" class="drop">
+    <div>点击选择图片、拖拽图片到这里，或直接按 <b>Ctrl+V</b> 粘贴剪贴板图片</div>
+    <input id="file" type="file" accept="image/*" style="display:none" />
+  </div>
+
+  <div id="stageWrap" class="hidden" style="text-align:center">
+    <div class="stage"><canvas id="cv"></canvas></div>
+    <div class="mute" id="cropInfo">在图片上拖动可框选局部区域只搜该部分</div>
+    <div class="rowBtns" style="justify-content:center">
+      <button id="resetCrop" class="sec small" type="button">重置选区</button>
+    </div>
+  </div>
+
   <div class="rowBtns">
-    <button data-e="tineye" class="sec">TinEye</button>
-    <button data-e="bing" class="sec">Bing</button>
-    <button data-e="google" class="sec">Google</button>
+    <button data-e="google" class="small" type="button">Google 搜图</button>
+    <button data-e="bing" class="small" type="button">Bing 视觉搜索</button>
+    <button data-e="tineye" class="small" type="button">TinEye</button>
+    <button data-e="yandex" class="sec small" type="button">Yandex（打开上传页）</button>
+    <button data-e="baidu" class="sec small" type="button">百度识图（打开上传页）</button>
   </div>
   <div id="msg"></div>
+
   <script src="search.js"></script>
 </body>
 </html>

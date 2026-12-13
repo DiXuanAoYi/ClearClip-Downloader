@@ -41,11 +41,13 @@
   ]
 
   /** 均衡器预设：一串滤波器。voice 和 audiofx.rs 的“人声增强”同一组参数。 */
+  const CUSTOM_EQ_FREQS = [60, 230, 910, 3000, 8000, 14000]
   const EQS = [
     { id: 'voice', name: '人声增强', bands: [{ t: 'highpass', f: 80, q: 0.7 }, { t: 'peaking', f: 250, q: 1, g: -2 }, { t: 'peaking', f: 3200, q: 1.2, g: 2.5 }] },
     { id: 'bass', name: '低音增强', bands: [{ t: 'lowshelf', f: 110, g: 5 }] },
     { id: 'treble', name: '高音增强', bands: [{ t: 'highshelf', f: 6000, g: 4 }] },
     { id: 'night', name: '压低低频', bands: [{ t: 'lowshelf', f: 140, g: -5 }] },
+    { id: 'custom', name: '自定义 6 段', bands: [] },
   ]
 
   const SPEEDS = { slow: 3.0, mid: 1.5, fast: 0.6 }
@@ -60,7 +62,10 @@
     speed: 'mid',
     limiter: true,
     reverb: { on: false, id: 'room', mix: null }, // mix 为 null 时用预设值
-    eq: { on: false, id: 'voice' },
+    eq: { on: false, id: 'voice', custom: [0, 0, 0, 0, 0, 0] },
+    mono: false, // 单声道合并（救治单边有声视频）
+    balance: 0, // 声道平衡 -1（左）.. +1（右）
+    sitePresets: {}, // 按站点记住的预设：{ 'www.bilibili.com': 'podcast' }
     notifyOff: false, // 不再提示“无法处理”
     pillShow: false, // 视频上的“音效 -16 LUFS”小按钮；新安装默认不显示
     pillHover: true, // 显示时只在鼠标移到视频上才出现
@@ -111,7 +116,14 @@
         id: REVERBS.some((x) => x.id === rv.id) ? rv.id : d.reverb.id,
         mix: rv.mix == null ? null : clamp(rv.mix, -30, 0, null),
       },
-      eq: { on: eq.on === true, id: EQS.some((x) => x.id === eq.id) ? eq.id : d.eq.id },
+      eq: {
+        on: eq.on === true,
+        id: EQS.some((x) => x.id === eq.id) ? eq.id : d.eq.id,
+        custom: CUSTOM_EQ_FREQS.map((_, i) => clamp(Array.isArray(eq.custom) ? eq.custom[i] : 0, -12, 12, 0)),
+      },
+      mono: r.mono === true,
+      balance: Math.round(clamp(r.balance, -1, 1, 0) * 20) / 20,
+      sitePresets: cleanSitePresets(r.sitePresets, userPresets),
       notifyOff: r.notifyOff === true,
       pillShow: typeof r.pillShow === 'boolean' ? r.pillShow : d.pillShow,
       pillHover: typeof r.pillHover === 'boolean' ? r.pillHover : d.pillHover,
@@ -144,6 +156,45 @@
   }
 
   /** 改了目标 / 压缩 / 最大增益中的任一项，就变成自定义；数值恰好等于某个预设时仍算自定义（用户自己调的）。 */
+  function cleanSitePresets(raw, userPresets) {
+    const out = {}
+    if (!raw || typeof raw !== 'object') return out
+    const valid = new Set([...LOUD_PRESETS.map((x) => x.id), ...(userPresets || []).map((x) => x.id)])
+    let n = 0
+    for (const [h, pid] of Object.entries(raw)) {
+      const host = String(h || '').trim().toLowerCase().slice(0, 120)
+      if (!host || !valid.has(pid)) continue
+      out[host] = pid
+      if (++n >= 100) break
+    }
+    return out
+  }
+
+  function setSitePreset(cfg, host, presetId) {
+    const h = String(host || '').trim().toLowerCase().slice(0, 120)
+    const next = { ...(cfg.sitePresets || {}) }
+    if (!h) return cfg
+    if (!presetId) delete next[h]
+    else next[h] = presetId
+    return normalizeCfg({ ...cfg, sitePresets: next })
+  }
+
+  function forHost(cfg, host) {
+    const c = normalizeCfg(cfg)
+    const h = String(host || '').trim().toLowerCase()
+    const pid = h && c.sitePresets?.[h]
+    return pid ? withPreset(c, pid) : c
+  }
+
+  function eqBands(cfg) {
+    if (!cfg?.eq?.on) return []
+    if (cfg.eq.id === 'custom') {
+      const gains = Array.isArray(cfg.eq.custom) ? cfg.eq.custom : []
+      return CUSTOM_EQ_FREQS.map((f, i) => ({ t: 'peaking', f, q: 1.2, g: clamp(gains[i], -12, 12, 0) })).filter((b) => Math.abs(b.g) >= 0.1)
+    }
+    return EQS.find((x) => x.id === cfg.eq.id)?.bands || []
+  }
+
   function withCustom(cfg, patch) {
     return normalizeCfg({ ...cfg, target: cfg.target, comp: cfg.comp, maxGain: cfg.maxGain, ...patch, preset: 'custom' })
   }
@@ -341,7 +392,11 @@
   const fmtDb = (v) => (v == null || !Number.isFinite(v) ? '--' : `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`)
 
   globalThis.ccAudio = {
-    LOUD_PRESETS, MAX_USER_PRESETS, allPresets, saveUserPreset, deleteUserPreset, REVERBS, EQS, SPEEDS, DEFAULT_CFG, K_SHELF, K_HP, LIMITER,
+    LOUD_PRESETS,
+    CUSTOM_EQ_FREQS,
+    setSitePreset,
+    forHost,
+    eqBands, MAX_USER_PRESETS, allPresets, saveUserPreset, deleteUserPreset, REVERBS, EQS, SPEEDS, DEFAULT_CFG, K_SHELF, K_HP, LIMITER,
     normalizeCfg, withPreset, withCustom, meanSquare, toLufs, ShortTerm, nextGain, compParams, compressorMakeup, dbToGain,
     makeImpulse, reverbSpec, unprocessable, statusText, fmtLufs, fmtDb,
   }

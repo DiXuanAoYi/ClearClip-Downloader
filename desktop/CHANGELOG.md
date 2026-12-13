@@ -2,7 +2,9 @@
 
 版本号与 `tauri.conf.json` 一致；每个版本对应一个 `desktop-v<版本>` 的 Release。
 
-## 2.0.0（扩展 1.25.0）
+## 2.0.0（扩展 1.33.2）
+
+- 【浏览器扩展升级至 1.33.2 Studio Pro × 标签收纳（Tab Stash）】合并扩展 v1.33.2 Studio Pro（侧边栏工作台 `sidepanel.html`、独立设置页 `options.html`、页内快捷命令面板 `cmdpalette`、拼图工作台渲染增强 `collage-render` / `collage-studio`、内置 ZIP 打包导出、扩展端直连 AI 模型测试 `bg-ai` 与稍后看管理页 `later.html`），并完整融合「标签收纳（Tab Stash）」全屏工作台 `tabs.html`（分类/标签/备注、多范围一键收起与关闭、分批节流批量打开与 Chrome 标签组还原、积灰提醒、自动窗口快照、回收站、多格式纯文本导入导出及 File System Access 本地目录实时同步）。
 
 - 【AI 能力中心重构 × 语音转文字全面升级 × 石榴智能 OCR】将模型与 API 配置统一收口至「设置 → AI」并重构为四大分区（详见 `docs/ai-hub-asr-design.md`）：
   - **集中分栏 + 功能页轻量切换**：「设置 → AI」拆分为 **对话与翻译 / 语音转文字 (ASR) / 文字识别 (OCR) / 本地模型总览** 四个子标签；OCR 密钥与模型管理收口至 AI 中心，【屏幕翻译】等业务页精简为轻量引擎选择器与直达设置入口。

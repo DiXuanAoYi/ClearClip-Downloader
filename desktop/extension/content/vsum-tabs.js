@@ -27,6 +27,7 @@
     const task = (...a) => C.task(...a)
     const tsBtn = (...a) => C.tsBtn(...a)
     const video = (...a) => C.video(...a)
+    const captureChapterFrames = (...a) => C.captureChapterFrames(...a)
 
     function tabSummary() {
       const r = S.res.summary
@@ -93,13 +94,23 @@
         h('div', { class: 'chs' }, ...list.map((c, i) => {
           const end = list[i + 1]?.startMs ?? Infinity
           const qs = (S.res.quotes || []).filter((q) => q.t >= (c.startMs ?? 0) && q.t < end)
+          const kf = S.frames?.[c.startMs]
           return h('div', { class: `ln${i === now ? ' cur' : ''}`, 'data-ch': i, onclick: () => seek(c.startMs) },
             h('span', { class: 'tm', text: V.fmtClock(c.startMs) }),
-            h('div', {}, h('b', { text: c.title }), ...qs.map((q) => h('div', { class: 'quote' }, `“${q.text}” `, tsBtn(q.t)))))
+            h('div', {}, h('b', { text: c.title }), kf && h('img', { class: 'kf-thumb', src: kf, alt: c.title }), ...qs.map((q) => h('div', { class: 'quote' }, `“${q.text}” `, tsBtn(q.t)))))
         })),
         !S.res.quotes && h('div', { class: 'mute', style: 'margin-top:6px', text: '在“更多”里提取金句后，会按章节显示在这里。' }),
         actsBar(
           h('button', { text: '复制章节列表', onclick: () => copy(list.map((c) => `${V.fmtClock(c.startMs)} ${c.title}`).join('\n'), '章节') }),
+          isVideo() && h('button', { class: 'sec', text: Object.keys(S.frames || {}).length ? '重截关键帧' : '截取关键帧', disabled: S.busy, onclick: async () => {
+            toast(ui, '正在按章节截取关键帧…')
+            const frames = await captureChapterFrames(list)
+            const n = Object.keys(frames).length
+            if (!n) return toast(ui, '当前视频受跨域限制无法截帧（可直接点时间戳跳转）', true, 4200)
+            S.frames = frames
+            toast(ui, `已截取 ${n} 张章节关键帧`)
+            render()
+          } }),
           h('button', { class: 'sec', text: '去“摘要”重新生成', onclick: () => ((S.tab = 'summary'), render()) })),
       )
       return box
@@ -194,11 +205,12 @@
     async function ask(q) {
       q = String(q || '').trim()
       if (!q) return
+      const snapData = S.data
       const history = S.chat.slice(-6).map((m) => ({ role: m.role, text: m.text }))
       S.chat.push({ role: 'user', text: q })
       await task('ask', { question: q, history }, (x) => S.chat.push({ role: 'assistant', text: x.answer }), false)
-      if (S.chat.at(-1)?.role === 'user') S.chat.pop()
-      render()
+      if (S.data === snapData && S.chat.at(-1)?.role === 'user') S.chat.pop()
+      if (!S.closed) render()
     }
 
     /** 手动把这个视频的摘要（和已翻译的文稿）同步到清影。 */
@@ -251,8 +263,8 @@
       setData(await Src.load(url))
     }
 
-    function loadArticleFromSelection() {
-      const a = Src.loadArticle()
+    function loadArticleFromSelection(text = '') {
+      const a = text ? Src.fromSelection(text) : Src.loadArticle()
       if (!a.lines.length) return toast(ui, '页面上没有可总结的文字', true)
       setData(a)
     }

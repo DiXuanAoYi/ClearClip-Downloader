@@ -1,4 +1,4 @@
-// 页面保存的后台部分：截图（可见区域 / 选区 / 整页）、另存为 PDF、保存为 Markdown、摘录文字、复制干净链接、二维码窗口。
+// 页面保存的后台部分：截图（可见区域 / 选区 / 整页，支持直接保存或进入标注编辑台）、另存为 PDF、保存为 Markdown、摘录文字、复制干净链接、二维码窗口。
 // 都是用户点了才执行；需要页面里的信息时按需注入脚本。
 
 const CAPTURE_GAP = 650 // Chrome 限制 captureVisibleTab 每秒最多 2 次
@@ -34,6 +34,30 @@ async function saveBlob(blob, filename) {
   return id
 }
 
+/** 读取截图后默认行为：'edit' = 打开标注编辑台，'save' = 直接保存 PNG（默认）。 */
+async function shouldEditCapture() {
+  try {
+    const { capturePostAction } = await api.storage.local.get('capturePostAction')
+    return capturePostAction === 'edit'
+  } catch {
+    return false
+  }
+}
+
+/** 把截图放进会话存储，在拼图/标注工作台里打开（可打码、画箭头、加文字、裁切、一键复制剪贴板）。 */
+async function openShotEditor(blob, tab, w = 0, h = 0) {
+  const dataUrl = await toDataUrl(blob)
+  const key = `shot:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
+  const filename = captureName(tab?.title || 'screenshot', new Date(), 'png')
+  await sessionStore.set({
+    [key]: { dataUrl, title: tab?.title || '', url: tab?.url || '', name: filename.replace(/\.png$/i, ''), w, h, at: Date.now() },
+  })
+  const opts = { url: api.runtime.getURL(`overview.html?shot=${encodeURIComponent(key)}`) }
+  if (typeof tab?.index === 'number') opts.index = tab.index + 1
+  await api.tabs.create(opts)
+  return { edited: true }
+}
+
 const canvasOf = (w, h) => (typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }))
 const pngOf = (c) => (c.convertToBlob ? c.convertToBlob({ type: 'image/png' }) : new Promise((ok) => c.toBlob(ok, 'image/png')))
 
@@ -43,22 +67,37 @@ async function inPage(tabId, func, args = []) {
   return res[0]?.result
 }
 
-async function captureVisible(tab) {
+async function captureVisible(tab, opts = {}) {
   const bmp = await bitmapOf(await shotTab(tab))
   const c = canvasOf(bmp.width, bmp.height)
   c.getContext('2d').drawImage(bmp, 0, 0)
-  await saveBlob(await pngOf(c), captureName(tab.title, new Date(), 'png'))
+  const blob = await pngOf(c)
+  const wantEdit = opts.edit ?? (await shouldEditCapture())
+  if (wantEdit) return await openShotEditor(blob, tab, bmp.width, bmp.height)
+  await saveBlob(blob, captureName(tab.title, new Date(), 'png'))
 }
 
 /** 选区：先截可见区域，再按选框裁出来。 */
-async function captureArea(tab, r, vw) {
+async function captureArea(tab, r, vw, opts = {}) {
   const bmp = await bitmapOf(await shotTab(tab))
   const k = bmp.width / (vw || bmp.width)
   const w = Math.max(1, Math.round(r.w * k))
   const hh = Math.max(1, Math.round(r.h * k))
   const c = canvasOf(w, hh)
   c.getContext('2d').drawImage(bmp, Math.round(r.x * k), Math.round(r.y * k), w, hh, 0, 0, w, hh)
-  await saveBlob(await pngOf(c), captureName(tab.title, new Date(), 'png'))
+  const blob = await pngOf(c)
+  let wantEdit = opts.edit
+  if (wantEdit === undefined) {
+    const { areaEditOnce } = await sessionStore.get('areaEditOnce')
+    if (areaEditOnce) {
+      await sessionStore.remove('areaEditOnce')
+      wantEdit = true
+    } else {
+      wantEdit = await shouldEditCapture()
+    }
+  }
+  if (wantEdit) return await openShotEditor(blob, tab, w, hh)
+  await saveBlob(blob, captureName(tab.title, new Date(), 'png'))
 }
 
 /**
@@ -96,15 +135,16 @@ function hideFixed() {
   }
 }
 
-async function captureFull(tab) {
+async function captureFull(tab, opts = {}) {
   const tabId = tab.id
   const m = await inPage(tabId, () => {
     const de = document.documentElement
     return { sh: Math.max(de.scrollHeight, document.body ? document.body.scrollHeight : 0), vh: innerHeight, vw: innerWidth, sy: scrollY, sx: scrollX }
   })
   if (!m) throw new Error('这个页面不能截图')
+  const wantEdit = opts.edit ?? (await shouldEditCapture())
   if (m.sh <= m.vh + 4) {
-    await captureVisible(tab)
+    await captureVisible(tab, { edit: wantEdit })
     return { note: '页面没有更多内容可滚动，保存的是可见区域。如果页面内部有自己的滚动区域，请用“选取区域”。' }
   }
   const total = Math.min(m.sh, FULL_MAX)
@@ -146,7 +186,9 @@ async function captureFull(tab) {
   const chunks = planChunks(total, chunkHeight(m.vw, k))
   const now = new Date()
   for (const [ci, ch] of chunks.entries()) {
-    const c = canvasOf(Math.round(m.vw * k), Math.round((ch.to - ch.from) * k))
+    const cw = Math.round(m.vw * k)
+    const chh = Math.round((ch.to - ch.from) * k)
+    const c = canvasOf(cw, chh)
     const ctx = c.getContext('2d')
     for (const [i, s] of slices.entries()) {
       const a = Math.max(s.destTop, ch.from)
@@ -155,7 +197,12 @@ async function captureFull(tab) {
       const srcY = (Math.max(0, s.destTop - (actual[i] ?? s.scrollY)) + (a - s.destTop)) * k
       ctx.drawImage(caps[i], 0, srcY, caps[i].width, (b - a) * k, 0, (a - ch.from) * k, caps[i].width, (b - a) * k)
     }
-    await saveBlob(await pngOf(c), captureName(tab.title, now, 'png', ci, chunks.length))
+    const blob = await pngOf(c)
+    if (wantEdit && chunks.length === 1) {
+      await openShotEditor(blob, tab, cw, chh)
+    } else {
+      await saveBlob(blob, captureName(tab.title, now, 'png', ci, chunks.length))
+    }
   }
   return { note: m.sh > FULL_MAX ? `页面太长，只截取了前 ${FULL_MAX} 像素` : chunks.length > 1 ? `页面很长，已分成 ${chunks.length} 张图保存` : '' }
 }
@@ -226,14 +273,18 @@ async function openQr(tab, url) {
 
 const PAGE_SAVE = {
   shotVisible: async (tab) => captureVisible(tab),
+  shotVisibleEdit: async (tab) => captureVisible(tab, { edit: true }),
   shotArea: async (tab) => startAreaPicker(tab),
+  shotAreaEdit: async (tab) => startAreaPicker(tab, true),
   shotFull: async (tab) => captureFull(tab),
+  shotFullEdit: async (tab) => captureFull(tab, { edit: true }),
   pdf: async (tab) => savePdf(tab),
   md: async (tab) => openMarkdown(tab),
   clip: async (tab, sel) => clipSelection(tab, sel),
 }
 
-async function startAreaPicker(tab) {
+async function startAreaPicker(tab, edit = false) {
+  if (edit) await sessionStore.set({ areaEditOnce: true })
   await injectFiles(tab.id, ccFiles.GROUPS.area)
 }
 

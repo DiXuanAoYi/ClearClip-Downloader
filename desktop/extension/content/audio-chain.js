@@ -39,6 +39,11 @@
       this.compFix = ac.createGain() // 抵消压缩器自带的补偿增益
       this.limFix = ac.createGain()
       this.boost = ac.createGain()
+      this.monoNode = ac.createGain()
+      this.monoNode.channelCount = 1
+      this.monoNode.channelCountMode = 'explicit'
+      this.monoNode.channelInterpretation = 'speakers'
+      this.panner = typeof ac.createStereoPanner === 'function' ? ac.createStereoPanner() : null
       this.dry = ac.createGain()
       this.wet = ac.createGain()
       this.sum = ac.createGain()
@@ -62,7 +67,7 @@
     }
 
     disconnectAll() {
-      const nodes = [this.src, this.kShelf, this.kHp, this.split, this.loud, this.comp, this.lim, this.compFix, this.limFix, this.boost, this.dry, this.wet, this.sum, this.conv, ...this.eqNodes]
+      const nodes = [this.src, this.kShelf, this.kHp, this.split, this.loud, this.comp, this.lim, this.compFix, this.limFix, this.boost, this.monoNode, this.panner, this.dry, this.wet, this.sum, this.conv, ...this.eqNodes]
       for (const n of nodes) {
         try {
           n?.disconnect()
@@ -89,7 +94,7 @@
       }
       let cur = this.src
       const bands = []
-      if (cfg.eq.on) bands.push(...(A.EQS.find((x) => x.id === cfg.eq.id)?.bands || []))
+      if (cfg.eq.on) bands.push(...(typeof A.eqBands === 'function' ? A.eqBands(cfg) : A.EQS.find((x) => x.id === cfg.eq.id)?.bands || []))
       if (cfg.on && cfg.preset === 'night') bands.push({ t: 'lowshelf', f: 140, g: -4 })
       for (const b of bands) {
         const f = new BiquadFilterNode(ac, { type: b.t, frequency: b.f, Q: b.q ?? 1, gain: b.g ?? 0 })
@@ -137,7 +142,17 @@
         cur = this.limFix
       }
       cur.connect(this.boost)
-      this.boost.connect(ac.destination)
+      cur = this.boost
+      if (cfg.mono) {
+        cur.connect(this.monoNode)
+        cur = this.monoNode
+      }
+      if (this.panner && Math.abs(cfg.balance || 0) >= 0.01) {
+        this.panner.pan.value = Math.max(-1, Math.min(1, Number(cfg.balance) || 0))
+        cur.connect(this.panner)
+        cur = this.panner
+      }
+      cur.connect(ac.destination)
     }
 
     setGainDb(db, tc) {

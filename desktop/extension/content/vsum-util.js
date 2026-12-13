@@ -22,6 +22,15 @@
         return globalThis.ccUI.storeSet(ui, { [k]: v })
       },
     }
+    // 串行化同键读-改-写，避免并发任务互相覆盖缓存或会话
+    const queues = new Map()
+    function serial(key, fn) {
+      const prev = queues.get(key) || Promise.resolve()
+      const next = prev.catch(() => {}).then(fn)
+      queues.set(key, next)
+      next.finally(() => { if (queues.get(key) === next) queues.delete(key) })
+      return next
+    }
     const savePrefs = () => store.set('vsumPrefs', { ...S.prefs, tab: S.tab })
     const TL = globalThis.ccTrans
     /** 写进请求的输出语言（提示词里的名字）；留空 = 清影设置里的目标语言（中文视频的翻译默认译成英文）。 */
@@ -104,7 +113,7 @@
         throw new Error(r.error)
       }
       S.status = r
-      if (!r.ready) throw new Error('清影里还没有设置大模型。请打开清影 → 设置 → AI，填好接口地址、密钥和模型。')
+      if (!r.ready) throw new Error('未配置可用的大模型：请启动清影桌面端，或在“更多 → AI 引擎”中配置浏览器直连接口。')
       return r
     }
 
@@ -126,12 +135,62 @@
       return all[key]?.data
     }
     async function putCache(key, data) {
-      const all = await store.get('vsumCache', {})
-      all[key] = { ts: Date.now(), data }
-      await store.set('vsumCache', V.pruneCache(all, 40, 3_000_000))
+      return serial('vsumCache', async () => {
+        const all = await store.get('vsumCache', {})
+        all[key] = { ts: Date.now(), data }
+        await store.set('vsumCache', V.pruneCache(all, 40, 3_000_000))
+      })
+    }
+
+    /** 截取当前视频帧（优雅处理跨域画布污染，失败返回 null）。 */
+    function captureFrame(maxW = 360) {
+      const v = video()
+      if (!v || !v.videoWidth || !v.videoHeight) return null
+      try {
+        const scale = Math.min(1, maxW / v.videoWidth)
+        const c = document.createElement('canvas')
+        c.width = Math.max(1, Math.round(v.videoWidth * scale))
+        c.height = Math.max(1, Math.round(v.videoHeight * scale))
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
+        return c.toDataURL('image/jpeg', 0.78)
+      } catch {
+        return null
+      }
+    }
+
+    /** 按章节时间戳批量截取关键帧缩略图（最多 12 张，结束后恢复原播放位置与暂停态）。 */
+    async function captureChapterFrames(chapters, onStep) {
+      const v = video()
+      if (!v || !isVideo() || !chapters?.length) return {}
+      const origTime = v.currentTime
+      const wasPaused = v.paused
+      try { v.pause() } catch {}
+      const out = {}
+      const list = chapters.slice(0, 12)
+      for (let i = 0; i < list.length; i++) {
+        if (S.closed) break
+        const ms = Number(list[i].startMs ?? list[i].start_ms ?? 0)
+        const target = Math.max(0.2, Math.min((v.duration || 1e9) - 0.2, ms / 1000 + 1.5))
+        await new Promise((resolve) => {
+          let done = false
+          const fin = () => { if (!done) { done = true; v.removeEventListener('seeked', fin); resolve() } }
+          v.addEventListener('seeked', fin, { once: true })
+          setTimeout(fin, 1200)
+          try { v.currentTime = target } catch { fin() }
+        })
+        const dataUrl = captureFrame(360)
+        if (!dataUrl) break // 跨域受限直接停止，避免无效跳转
+        out[ms] = dataUrl
+        onStep?.(i + 1, list.length)
+      }
+      try {
+        v.currentTime = origTime
+        if (!wasPaused) v.play?.().catch(() => {})
+      } catch {}
+      return out
     }
 
 
-    Object.assign(C, { store, outLang, ensureReady, cached, linesForReq, putCache, isVideo, sel, outLabel, savePrefs, langSelect, seek, copy, saveFile, video, tsBtn, actsBar, linkify, TL, grp })
+    Object.assign(C, { store, serial, outLang, ensureReady, cached, linesForReq, putCache, isVideo, sel, outLabel, savePrefs, langSelect, seek, copy, saveFile, video, tsBtn, actsBar, linkify, TL, grp, captureFrame, captureChapterFrames })
   }
 })()

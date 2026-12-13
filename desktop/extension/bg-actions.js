@@ -74,7 +74,7 @@ const HANDLERS = {
     return {}
   },
   // 视频摘要：面板把请求交给清影（本机），由清影调用设置里的大模型；长任务提交后轮询
-  'cc-ai-status': async () => ({ ...(await call('/api/v1/ai/status')) }),
+  'cc-ai-status': async () => ({ ...(await ccDirectAI.status(() => call('/api/v1/ai/status'))) }),
   // 页面里直接取字幕文件被跨域规则拦住时，由后台代取（只允许 B 站的字幕域名，只读，不带 Cookie）
   'cc-fetch-sub': async (m) => {
     const u = new URL(String(m.url || '').replace(/^\/\//, 'https://').replace(/^http:/, 'https:'))
@@ -95,6 +95,28 @@ const HANDLERS = {
   },
   // 字幕学习：生词本（清影桌面端保存）
   'cc-open-highlights': async () => (await api.tabs.create({ url: api.runtime.getURL('highlights.html') }), {}),
+  'cc-cmd-exec': async (m, sender) => {
+    const tab = sender?.tab || (await api.tabs.query({ active: true, currentWindow: true }))[0]
+    const cmd = String(m.cmd || '')
+    if (cmd === 'collage') return (await api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') }), {})
+    if (cmd === 'openLater') return (await api.tabs.create({ url: api.runtime.getURL('later.html') }), {})
+    if (cmd === 'openHighlights') return (await api.tabs.create({ url: api.runtime.getURL('highlights.html') }), {})
+    if (cmd === 'openOptions') return (await api.tabs.create({ url: api.runtime.getURL('options.html') }), {})
+    if (cmd === 'transbox') return (await openTransBox(tab || null, ''), {})
+    if (!tab) throw new Error('找不到当前标签页')
+    if (cmd === 'overview') await openOverview(tab)
+    else if (cmd === 'shot') await startShot(tab)
+    else if (cmd === 'sublayer') await startSubLayer(tab)
+    else if (cmd === 'vsum') await startVsum(tab)
+    else if (cmd === 'webtrans') await webTransDo(tab, 'toggle')
+    else if (cmd === 'shotAreaEdit') await pageSave('shotAreaEdit', tab, '')
+    else if (cmd === 'shotVisibleEdit') await pageSave('shotVisibleEdit', tab, '')
+    else if (cmd === 'shotFull') await pageSave('shotFull', tab, '')
+    else if (cmd === 'md') await pageSave('md', tab, '')
+    else if (cmd === 'later') await addLater({ url: tab.url, title: tab.title, icon: tab.favIconUrl })
+    else throw new Error('未知命令')
+    return {}
+  },
   // 视频缓存：同步到清影 / 查询是否允许自动同步
   'cc-videocache': async (m) => {
     if (m.op === 'put') return { ...(await vcache.put(m.payload && typeof m.payload === 'object' ? m.payload : {})) }
@@ -160,9 +182,30 @@ const HANDLERS = {
       if (Date.now() > deadline) throw new Error('AI 命名超时')
     }
   },
-  'cc-ai-run': async (m) => ({ ...(await call('/api/v1/ai/run', m.req && typeof m.req === 'object' ? m.req : {})) }),
-  'cc-ai-job': async (m) => ({ ...(await call(`/api/v1/ai/job?id=${encodeURIComponent(String(m.id))}`)) }),
-  'cc-ai-cancel': async (m) => ({ ...(await call(`/api/v1/ai/cancel?id=${encodeURIComponent(String(m.id))}`, {})) }),
+  'cc-ai-run': async (m) => ({ ...(await ccDirectAI.run(m.req && typeof m.req === 'object' ? m.req : {}, () => call('/api/v1/ai/run', m.req && typeof m.req === 'object' ? m.req : {}))) }),
+  'cc-ai-job': async (m) => (ccDirectAI.isDirectId(m.id) ? ccDirectAI.getJob(m.id) : { ...(await call(`/api/v1/ai/job?id=${encodeURIComponent(String(m.id))}`)) }),
+  'cc-ai-cancel': async (m) => (ccDirectAI.isDirectId(m.id) ? ccDirectAI.cancelJob(m.id) : { ...(await call(`/api/v1/ai/cancel?id=${encodeURIComponent(String(m.id))}`, {})) }),
+  'cc-ai-models': async (m) => {
+    try {
+      return { ...(await ccDirectAI.listModels({ protocol: m.protocol, url: m.url, key: m.key, clientProfile: m.clientProfile, customUa: m.customUa })) }
+    } catch (e) {
+      if (e?.code === 'no_host_perm') return { ok: false, code: 'no_host_perm', origin: e.origin, error: e.message }
+      throw e
+    }
+  },
+  'cc-ai-test': async (m) => {
+    try {
+      return { ...(await ccDirectAI.testConnection({ protocol: m.protocol, url: m.url, key: m.key, model: m.model, clientProfile: m.clientProfile, customUa: m.customUa })) }
+    } catch (e) {
+      if (e?.code === 'no_host_perm') return { ok: false, code: 'no_host_perm', origin: e.origin, error: e.message }
+      throw e
+    }
+  },
+  'cc-open-grant': async (m) => {
+    const url = api.runtime.getURL(`options.html?grantOrigin=${encodeURIComponent(String(m.origin || ''))}`)
+    await api.tabs.create({ url })
+    return { opened: true }
+  },
   // 网页翻译：内容脚本把一批文字发来，返回译文
   'cc-tr': async (m) => {
     const cfg = await getTransCfg()

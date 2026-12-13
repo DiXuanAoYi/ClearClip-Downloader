@@ -134,7 +134,14 @@
       <label>混响混合：<b id="auMixV"></b></label><input id="auMix" type="range" min="-30" max="0" step="1" />
       <label>均衡器（默认关）</label>
       <select id="auEq"></select>
-      <div class="row spread" style="margin-top:12px"><span class="mute">对 <b id="auSite"></b> 启用</span><a id="auSiteOff" class="lnk" href="#">本站关闭</a></div>
+      <div id="auEqCustom" class="card hidden" style="margin-top:6px;padding:8px">
+        <div class="row spread" style="margin-bottom:4px"><span class="mute">自定义 6 段 EQ（±12 dB）</span><a id="auEqReset" class="lnk" href="#">归零</a></div>
+        <div id="auEqBands" style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;text-align:center;font-size:11px"></div>
+      </div>
+      <label class="row" style="margin-top:8px"><input id="auMono" type="checkbox" /> 单声道合并（修复单边有声视频）</label>
+      <label>声道平衡：<b id="auBalV">居中</b></label><input id="auBal" type="range" min="-1" max="1" step="0.05" value="0" />
+      <div class="row spread" style="margin-top:8px"><span class="mute" id="auSitePresetInfo">本站使用全局预设</span><a id="auSitePreset" class="lnk" href="#">记住当前预设用于本站</a></div>
+      <div class="row spread" style="margin-top:8px"><span class="mute">对 <b id="auSite"></b> 启用</span><a id="auSiteOff" class="lnk" href="#">本站关闭</a></div>
       <div class="row spread" style="margin-top:6px"><span class="mute" id="auTmpInfo"></span><a id="auTmp" class="lnk" href="#">临时关闭本页</a></div>
     </section>
 
@@ -155,6 +162,7 @@
       <label>此网站 · <span id="siteName"></span></label>
       <div id="siteToggles"></div>
       <div style="margin-top:8px">
+        <div class="rowBtns" style="margin-bottom:6px"><a class="lnk" href="options.html" target="_blank">全屏设置与备份 ↗</a><a class="lnk" href="highlights.html" target="_blank">网页高亮 ↗</a><a class="lnk" href="later.html" target="_blank">稍后看 ↗</a></div>
         <button id="openCollageTools" class="sec" title="支持选择多张本地图片、拖入或粘贴图片，自动按原始尺寸排版或自由拼接">打开拼图工作台（支持本地图片）</button>
       </div>
 <div id="pageSave" class="hidden">
@@ -171,6 +179,7 @@
           <button id="saveMd" class="sec">保存为 Markdown</button>
           <button id="clipText" class="sec">摘录选中文字</button>
         </div>
+        <label class="row" style="margin-top:6px"><input id="capEditMode" type="checkbox" /> 截图后自动进入标注 / 打码编辑台</label>
       </div>
     </section>
   </div>

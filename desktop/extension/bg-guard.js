@@ -102,6 +102,7 @@ const ccGuard = (() => {
     'cc-fetch-sub': { fields: { url: req(S(2048)) } },
     'cc-app-lang': {},
     'cc-open-highlights': {},
+    'cc-cmd-exec': { fields: { cmd: req(S(32)) } },
     'cc-videocache': { fields: { op: req(S(16)), url: S(LIMITS.URL), payload: J(LIMITS.VCACHE_JSON) } },
     'cc-vocab': {
       fields: {
@@ -129,6 +130,9 @@ const ccGuard = (() => {
     'cc-ai-run': { needTab: true, fields: { req: req(AI_REQ) } },
     'cc-ai-job': { needTab: true, fields: { id: req(SN(100)) } },
     'cc-ai-cancel': { needTab: true, fields: { id: req(SN(100)) } },
+    'cc-ai-models': { fields: { protocol: S(32), url: S(LIMITS.URL), key: S(LIMITS.TITLE), clientProfile: S(32), customUa: S(200) } },
+    'cc-ai-test': { fields: { protocol: S(32), url: S(LIMITS.URL), key: S(LIMITS.TITLE), model: S(160), clientProfile: S(32), customUa: S(200) } },
+    'cc-open-grant': { fields: { origin: req(S(LIMITS.URL)) } },
     'cc-tr': {
       needTab: true,
       fields: {

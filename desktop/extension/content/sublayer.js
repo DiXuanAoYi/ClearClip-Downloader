@@ -30,7 +30,7 @@
 
   const CSS = `
     .cap { position: fixed; pointer-events: none; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 2px }
-    .cap span { pointer-events: auto; font-size: inherit; display: inline-block; max-width: 92%; background: #000a; color: #fff; padding: 2px 10px; border-radius: 4px; white-space: pre-wrap; text-shadow: 0 1px 2px #000; line-height: 1.35 }
+    .cap span { pointer-events: auto; font-size: inherit; display: inline-block; max-width: 92%; background: var(--sub-bg, #000a); color: #fff; padding: 2px 10px; border-radius: 4px; white-space: pre-wrap; text-shadow: var(--sub-sh, 0 1px 2px #000); line-height: 1.35 }
     .cap span.second { color: #ffe9a8 }
     .cap textarea.ledit { pointer-events: auto; width: min(92%, 42em); box-sizing: border-box; resize: none; overflow: hidden; font: inherit; line-height: 1.35; text-align: center; padding: 2px 10px; border: 2px solid #ffb547; border-radius: 4px; background: #000e; color: #fff }
     .menu { position: fixed; display: none; flex-direction: column; gap: 12px; width: 288px; box-sizing: border-box; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); font-size: 13px; box-shadow: 0 10px 30px #0006 }
@@ -50,6 +50,15 @@
     .menu .tail { display: flex; justify-content: space-between; color: var(--mute); font-size: 12px }
     .menu .tail button { background: none; border: 0; padding: 0; color: var(--mute); font-weight: 400; cursor: pointer; text-decoration: underline }
     .menu .st { color: var(--mute); font-size: 12px; line-height: 1.4; word-break: break-all }
+    .menu .srch { display: flex; flex-direction: column; gap: 4px }
+    .menu .srch input { height: 28px; border: 1px solid var(--line); border-radius: 8px; background: var(--inp); color: var(--fg); padding: 0 8px; font-size: 12px }
+    .menu .srch .hits { max-height: 130px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px }
+    .menu .srch .hit { display: flex; gap: 6px; padding: 3px 6px; border-radius: 6px; cursor: pointer; font-size: 12px; background: var(--inp) }
+    .menu .srch .hit:hover { background: var(--accsoft) }
+    .menu .srch .hit b { color: var(--acc); flex: none }
+    .menu .srch .hit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+    .menu .row2 { display: flex; gap: 6px; align-items: center }
+    .menu .row2 select { flex: 1 }
     .cap .w { font: inherit; font-style: normal; pointer-events: auto; cursor: pointer; border-radius: 3px; background: transparent; padding: 0; display: inline }
     .cap .w:hover { background: #ffffff40 }
     .cap .w.unf { border-bottom: 2px dashed #ffb547 }
@@ -184,6 +193,73 @@
     ),
     stEl,
   )
+  // 外观预设（背景透明度 / 字体 / 描边）+ 本地字幕导入 + 全文搜索跳转 + TXT/MD 导出
+  const bgAlphaEl = h('b', { text: '65%' })
+  const bgAlphaIn = h('input', { type: 'range', min: '0', max: '100', step: '5', value: '65' })
+  bgAlphaIn.addEventListener('input', () => update({ bgAlpha: Number(bgAlphaIn.value) }))
+  const fontSel = h('select', {}, h('option', { value: 'sans', text: '无衬线' }), h('option', { value: 'serif', text: '衬线' }), h('option', { value: 'mono', text: '等宽' }))
+  fontSel.addEventListener('change', () => update({ font: fontSel.value }))
+  const strokeSel = h('select', {}, h('option', { value: 'soft', text: '柔和阴影' }), h('option', { value: 'strong', text: '强描边' }), h('option', { value: 'none', text: '无描边' }))
+  strokeSel.addEventListener('change', () => update({ stroke: strokeSel.value }))
+
+  const localFile = h('input', { type: 'file', accept: '.srt,.vtt,text/vtt,application/x-subrip' })
+  localFile.style.display = 'none'
+  localFile.addEventListener('change', async () => {
+    const f = localFile.files?.[0]
+    localFile.value = ''
+    if (!f) return
+    const parsed = L.parseSrtOrVtt(await f.text())
+    if (!parsed.length) return toast(ui, '未能解析出有效字幕行（支持 .srt / .vtt）', true, 2400)
+    setLines(parsed, `本地：${f.name}`)
+    toast(ui, `已载入本地字幕 ${parsed.length} 句`, false, 1800)
+  })
+  const importBtn = h('button', { text: '导入 SRT/VTT' })
+  importBtn.addEventListener('click', () => localFile.click())
+
+  const srchIn = h('input', { type: 'search', placeholder: '搜索字幕关键词并点击跳转…' })
+  const srchHits = h('div', { class: 'hits' })
+  srchIn.addEventListener('input', () => {
+    const hits = L.searchLines(S.lines, S.trans, srchIn.value, 40)
+    srchHits.replaceChildren()
+    for (const hit of hits) {
+      const row = h('div', { class: 'hit', title: hit.trans ? `${hit.orig}\n${hit.trans}` : hit.orig }, h('b', { text: hit.time }), h('span', { text: hit.trans || hit.orig }))
+      row.addEventListener('click', () => {
+        if (S.video) {
+          S.video.currentTime = Math.max(0, (hit.t + S.prefs.delay) / 1000)
+          S.video.play().catch(() => {})
+        }
+      })
+      srchHits.append(row)
+    }
+  })
+  srchIn.addEventListener('keydown', (e) => e.stopPropagation())
+
+  const dlSubText = (name, text, mime = 'text/plain;charset=utf-8') => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([text], { type: mime }))
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+  }
+  const expTxtBtn = h('button', { text: '导出 TXT' })
+  expTxtBtn.addEventListener('click', () => S.lines.length && dlSubText(`${(document.title || 'subtitles').replace(/[\\/:*?"<>|]/g, '_').slice(0, 48)}.txt`, L.toTxt(S.lines, S.trans, S.prefs.mode)))
+  const expMdBtn = h('button', { text: '导出 MD' })
+  expMdBtn.addEventListener('click', () => S.lines.length && dlSubText(`${(document.title || 'subtitles').replace(/[\\/:*?"<>|]/g, '_').slice(0, 48)}.md`, L.toMarkdown(S.lines, S.trans, S.prefs.mode, { title: document.title, url: location.href }), 'text/markdown;charset=utf-8'))
+
+  pop.insertBefore(
+    h(
+      'div',
+      { class: 'row' },
+      h('div', { class: 'lab' }, h('span', { text: '外观（背景透明 / 字体 / 描边）' }), bgAlphaEl),
+      bgAlphaIn,
+      h('div', { class: 'row2' }, fontSel, strokeSel),
+      h('div', { class: 'srch' }, srchIn, srchHits),
+      h('div', { class: 'foot' }, importBtn, expTxtBtn, expMdBtn),
+      localFile,
+    ),
+    stEl,
+  )
+
   function togglePop(open) {
     const on = open ?? !pop.classList.contains('open')
     pop.classList.toggle('open', on)
@@ -245,7 +321,10 @@
     pop.style.maxHeight = `${at.maxHeight}px`
     pop.style.overflowY = 'auto'
     const fs = Math.max(12, Math.round((r.height / 22) * (S.prefs.size / 100)))
-    cap.style.cssText = `left:${r.left}px;width:${r.width}px;bottom:${Math.max(0, window.innerHeight - r.bottom) + (r.height * S.prefs.bottom) / 100}px;font-size:${fs}px`
+    cap.style.cssText = `left:${r.left}px;width:${r.width}px;bottom:${Math.max(0, window.innerHeight - r.bottom) + (r.height * S.prefs.bottom) / 100}px;font-size:${fs}px;font-family:${L.FONTS[S.prefs.font] || L.FONTS.sans}`
+    const alpha = Math.round(((S.prefs.bgAlpha ?? 65) / 100) * 255).toString(16).padStart(2, '0')
+    cap.style.setProperty('--sub-bg', `#000000${alpha}`)
+    cap.style.setProperty('--sub-sh', S.prefs.stroke === 'none' ? 'none' : S.prefs.stroke === 'strong' ? '0 0 3px #000, 0 0 6px #000, 1px 1px 2px #000' : '0 1px 2px #000')
   }
 
   function paint() {
@@ -340,6 +419,10 @@
     delayEl.textContent = `${S.prefs.delay >= 0 ? '+' : ''}${(S.prefs.delay / 1000).toFixed(1)}s`
     delayIn.value = String(S.prefs.delay)
     langSel.value = S.target
+    bgAlphaEl.textContent = `${S.prefs.bgAlpha ?? 65}%`
+    bgAlphaIn.value = String(S.prefs.bgAlpha ?? 65)
+    fontSel.value = S.prefs.font || 'sans'
+    strokeSel.value = S.prefs.stroke || 'soft'
   }
 
   async function update(p, retranslate = false) {

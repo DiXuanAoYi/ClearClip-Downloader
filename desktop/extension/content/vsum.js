@@ -43,80 +43,113 @@
     timer: 0,
     closed: false,
     restored: 0, // 内容是上次带出来的：保存时间
+    frames: {}, // 章节关键帧缩略图 { startMs: dataUrl }
   }
 
   const panel = h('div', { class: 'layer panel', role: 'complementary', 'aria-label': '视频摘要' })
+  // 持久化外壳：避免每次 render() 整棵销毁重建导致选区丢失、滚轮卡顿与提问输入框失焦
+  const hdEl = h('div', { class: 'hd' })
+  const metaEl = h('div', { class: 'meta' })
+  const tabsEl = h('div', { class: 'tabs', role: 'tablist' })
+  const progEl = h('div', { id: 'prog' })
+  const streamHead = h('div', { class: 'sh-live', text: '● 流式生成中…' })
+  const streamText = h('div')
+  const streamEl = h('div', { class: 'stream-live', id: 'streamLive' }, streamHead, streamText)
+  const contentEl = h('div', { id: 'tabContent' })
+  const bodyEl = h('div', { class: 'body' }, progEl, streamEl, contentEl)
+  const askInput = h('input', { type: 'text', placeholder: '问点什么…', id: 'q' })
+  const askSendBtn = h('button', { text: '发送' })
+  const askBarEl = h('div', { class: 'ask off' }, askInput, askSendBtn)
+  panel.append(hdEl, metaEl, tabsEl, bodyEl, askBarEl)
   ui.add(panel)
+
+  const submitAskInput = () => {
+    const q = askInput.value
+    if (!q.trim()) return
+    askInput.value = ''
+    ask(q)
+  }
+  askInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) submitAskInput() })
+  askSendBtn.addEventListener('click', submitAskInput)
+
   // ---------- 框架 ----------
 
   const TABS = [['summary', '摘要'], ['chapters', '章节'], ['transcript', '文稿'], ['mindmap', '导图'], ['ask', '问答'], ['notes', '笔记'], ['vocab', '生词'], ['comments', '评论'], ['more', '更多']]
 
   function renderProgress() {
     dock?.update()
-    const el = ui.root.getElementById('prog')
-    if (!el) return
-    el.replaceChildren()
+    progEl.replaceChildren()
     if (!S.job) return
     const pct = S.job.total ? Math.round((S.job.done / S.job.total) * 100) : 5
-    el.append(
-      h('div', { class: 'mute' }, `${S.job.note || '清影正在处理…'}${S.job.total ? (S.job.kind === 'transcribe' ? ` ${S.job.done}%` : ` ${S.job.done}/${S.job.total}`) : ''} `, h('button', { class: 'sec', text: '取消', onclick: () => (S.job.cancel ? S.job.cancel() : send({ type: 'cc-ai-cancel', id: S.job.id })) })),
+    progEl.append(
+      h('div', { class: 'mute' }, `${S.job.note || '正在处理…'}${S.job.total ? (S.job.kind === 'transcribe' ? ` ${S.job.done}%` : ` ${S.job.done}/${S.job.total}`) : ''} `, h('button', { class: 'sec', text: '取消', onclick: () => (S.job.cancel ? S.job.cancel() : send({ type: 'cc-ai-cancel', id: S.job.id })) })),
       h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` })),
     )
   }
 
+  /** SSE 流式预览：只增量更新 streamEl 文本，不触碰其余 DOM 或滚动位置。 */
+  function renderStream(kind, text) {
+    if (!text) {
+      streamEl.classList.remove('on')
+      streamText.textContent = ''
+      return
+    }
+    const label = kind === 'ask' ? '流式回答中' : kind === 'summary' ? '流式生成摘要中' : '流式生成中'
+    streamHead.textContent = `● ${label}（${text.length} 字）`
+    streamText.textContent = text
+    streamEl.classList.add('on')
+    streamEl.scrollTop = streamEl.scrollHeight
+  }
+
   function render() {
-    const keepScroll = ui.root.querySelector('.body')?.scrollTop || 0
+    if (S.closed) return
+    const keepScroll = bodyEl.scrollTop || 0
     const d = S.data
-    const children = [
-      h('div', { class: 'hd' },
-        h('span', { class: 't', title: d?.title || '', text: d ? d.title : '视频摘要' }),
-        h('button', { class: 'sec', text: '重新读取', title: '重新读取当前页面的字幕（切换视频后用）', onclick: () => start() }),
-        dock?.collapseButton(),
-        h('button', { class: 'sec', text: '✕', title: '关闭', 'aria-label': '关闭', onclick: stop }),
-      ),
-    ]
+    hdEl.replaceChildren(
+      h('span', { class: 't', title: d?.title || '', text: d ? d.title : '视频摘要' }),
+      h('button', { class: 'sec', text: '重新读取', title: '重新读取当前页面的字幕（切换视频后用）', onclick: () => start() }),
+      dock?.collapseButton(),
+      h('button', { class: 'sec', text: '✕', title: '关闭', 'aria-label': '关闭', onclick: stop }),
+    )
     if (d) {
-      children.push(h('div', { class: 'meta' },
+      metaEl.style.display = ''
+      metaEl.replaceChildren(
         d.lines.length ? `${d.lines.length} 段` : '无文稿',
-        d.track && `· ${d.track}`,
-        d.durationMs > 0 && `· ${V.fmtClock(d.durationMs)}`,
-        S.status && !S.status.ready && h('span', { style: 'color:#c4283d', text: '· 清影里未设置大模型' })))
-      children.push(h('div', { class: 'tabs', role: 'tablist' }, ...TABS.map(([id, n]) => h('button', { class: S.tab === id ? 'on' : '', role: 'tab', 'aria-selected': S.tab === id, text: id === 'vocab' && VOCAB.list ? `${n} ${VOCAB.list.length}` : n, onclick: () => ((S.tab = id), savePrefs(), id === 'vocab' && void loadVocab(), render()) }))))
+        d.track ? ` · ${d.track}` : '',
+        d.durationMs > 0 ? ` · ${V.fmtClock(d.durationMs)}` : '',
+        S.status?.ready
+          ? h('span', { class: 'engine-pill', style: 'margin-left:6px', text: S.status.engine === 'direct' ? `直连 · ${S.status.model || 'LLM'}` : '清影引擎' })
+          : S.status ? h('span', { style: 'color:#c4283d;margin-left:6px', text: '· 未配置大模型（点“更多”配置直连）' }) : null,
+      )
+      tabsEl.replaceChildren(...TABS.map(([id, n]) => h('button', { class: S.tab === id ? 'on' : '', role: 'tab', 'aria-selected': S.tab === id, text: id === 'vocab' && VOCAB.list ? `${n} ${VOCAB.list.length}` : n, onclick: () => ((S.tab = id), savePrefs(), id === 'vocab' && void loadVocab(), render()) })))
+    } else {
+      metaEl.style.display = 'none'
+      tabsEl.replaceChildren(...TABS.map(([, n]) => h('button', { disabled: true, role: 'tab', text: n })))
     }
-    const body = h('div', { class: 'body' }, h('div', { id: 'prog' }))
+
     if (!d) {
-      // 读取期间也先把各标签页画出来（灰着），不要整个面板只剩一行字
-      children.push(h('div', { class: 'tabs', role: 'tablist' }, ...TABS.map(([, n]) => h('button', { disabled: true, role: 'tab', text: n }))))
-      body.append(h('div', { class: 'mute', text: '正在读取字幕…（最多等 25 秒）' }))
+      contentEl.replaceChildren(h('div', { class: 'mute', text: '正在读取字幕…（最多等 25 秒）' }))
+    } else if (!d.lines.length && S.tab !== 'more' && S.tab !== 'notes' && S.tab !== 'vocab' && S.tab !== 'comments') {
+      contentEl.replaceChildren(noData())
+    } else {
+      const fn = { summary: tabSummary, chapters: tabChapters, transcript: tabTranscript, mindmap: tabMindmap, ask: tabAsk, notes: tabNotes, vocab: tabVocab, comments: tabComments, more: tabMore }[S.tab]
+      contentEl.replaceChildren(fn())
     }
-    else {
-      if (!d.lines.length && S.tab !== 'more' && S.tab !== 'notes' && S.tab !== 'vocab' && S.tab !== 'comments') body.append(noData())
-      else {
-        const fn = { summary: tabSummary, chapters: tabChapters, transcript: tabTranscript, mindmap: tabMindmap, ask: tabAsk, notes: tabNotes, vocab: tabVocab, comments: tabComments, more: tabMore }[S.tab]
-        body.append(fn())
-      }
-    }
-    children.push(body)
-    if (d && S.tab === 'ask' && d.lines.length) {
-      const inp = h('input', { type: 'text', placeholder: '问点什么…', id: 'q', onkeydown: (e) => e.key === 'Enter' && !e.isComposing && go() })
-      const go = () => {
-        const q = inp.value
-        inp.value = ''
-        ask(q)
-      }
-      children.push(h('div', { class: 'ask' }, inp, h('button', { text: '发送', disabled: S.busy, onclick: go })))
-    }
-    panel.replaceChildren(...children)
+
+    const showAsk = !!(d && S.tab === 'ask' && d.lines.length)
+    askBarEl.classList.toggle('off', !showAsk)
+    askSendBtn.disabled = !!S.busy
+
     renderProgress()
     dock?.update()
-    ui.root.querySelector('.body').scrollTop = keepScroll
+    bodyEl.scrollTop = keepScroll
     if (S.jumpHit) {
       S.jumpHit = false
-      ui.root.querySelector('.ln.now')?.scrollIntoView({ block: 'center' })
+      bodyEl.querySelector('.ln.now')?.scrollIntoView({ block: 'center' })
     }
     if (S.keepFocus) {
       S.keepFocus = false
-      const i = ui.root.querySelector('.body input[type=text]')
+      const i = contentEl.querySelector('input[type=text]')
       if (i) {
         i.focus()
         i.setSelectionRange(i.value.length, i.value.length)
@@ -126,6 +159,8 @@
 
   /** 跟随播放：高亮当前行 / 章节。 */
   // 站内切换视频（YouTube / B 站不刷新页面）：网址对应的视频变了就自动重新读字幕，旧视频的结果先存起来、字幕层关掉
+  let navTimer = 0
+  let startToken = 0
   function watchNav() {
     if (S.closed || S.navBusy) return
     const k = V.videoKey(location.href)
@@ -135,13 +170,20 @@
     S.navBusy = true
     saveSession().catch(() => {})
     globalThis.ccSubLayerRun?.destroy()
+    clearTimeout(navTimer)
     // 等页面把标题、播放器换成新视频的再读
-    setTimeout(() => start().finally(() => (S.navBusy = false)), 700)
+    navTimer = setTimeout(() => {
+      if (S.closed) return
+      start().finally(() => (S.navBusy = false))
+    }, 700)
   }
 
   function tick(force) {
+    if (S.closed) return
     watchNav()
     dock?.update()
+    // 面板收起或标签页后台时不扫描 DOM 里的 <video>，降低后台开销
+    if (!force && (document.hidden || dock?.state === 'hidden')) return
     const v = video()
     if (!v || !S.data || !isVideo()) return
     const ms = v.currentTime * 1000
@@ -164,7 +206,8 @@
     }
   }
 
-  document.addEventListener('mousemove', (e) => (globalThis.__ccPtr = { x: e.clientX, y: e.clientY, t: Date.now() }), { capture: true, passive: true })
+  const onPointerMove = (e) => (globalThis.__ccPtr = { x: e.clientX, y: e.clientY, t: Date.now() })
+  document.addEventListener('mousemove', onPointerMove, { capture: true, passive: true })
   // 视频胶囊（vdock.js）的菜单里：记笔记、回到面板、关闭摘要（以前视频左上角单独有个“笔记 (n)”按钮，和播放增强的工具条叠在一起）
   const Dock = globalThis.ccVDock
   Dock.register('vsum', {
@@ -266,6 +309,7 @@
     S.preview = null
     S.restored = 0
     S.showOrig = false
+    S.frames = {}
     render()
     if (!d.lines.length) return
     syncSubLayer(d)
@@ -313,6 +357,8 @@
   }
 
   async function start() {
+    if (S.closed) return
+    const token = ++startToken
     S.pageKey = V.videoKey(location.href)
     S.data = null
     render()
@@ -322,20 +368,23 @@
         Src.load(),
         new Promise((r) => setTimeout(() => r({ title: document.title, url: location.href, site: 'html5', lines: [], chapters: [], tracks: [], note: '读取字幕超时（网络慢或站点没响应）。可以点“重新读取”，或在“更多”里导入字幕 / 用清影转写。', fetchFailed: true }), 25000)),
       ])
+      if (S.closed || token !== startToken) return
       S.recovering = !d.lines.length // 先走“本地字幕 / 缓存 / 在线字幕 / 自动转写”，都没有结果再列字幕轨
       setData(d)
       try {
         if (!d.lines.length) await recover(d)
       } finally {
-        if (S.recovering) {
+        if (S.recovering && !S.closed && token === startToken) {
           S.recovering = false
           render()
         }
       }
     } catch (e) {
+      if (S.closed || token !== startToken) return
       setData({ title: document.title, url: location.href, site: 'html5', lines: [], chapters: [], tracks: [], note: `读取失败：${e.message}` })
     }
-    ensureReady().catch(() => {}).finally(() => S.data && render())
+    if (S.closed || token !== startToken) return
+    ensureReady().catch(() => {}).finally(() => !S.closed && token === startToken && S.data && render())
     refreshAppLang()
   }
 
@@ -355,8 +404,12 @@
 
   function stop() {
     clearInterval(S.timer)
+    clearTimeout(navTimer)
     document.removeEventListener('keydown', onKey, true)
-    // 正在生成的任务不取消：清影继续跑，重新打开后自动接上（要取消请点进度条上的“取消”）
+    document.removeEventListener('mousemove', onPointerMove, true)
+    document.removeEventListener('visibilitychange', onVisibility)
+    try { api.runtime.onMessage.removeListener(onVsumMsg) } catch {}
+    // 正在生成的任务不取消：后台/清影继续跑，重新打开后自动接上（要取消请点进度条上的“取消”）
     S.closed = true
     dock?.destroy()
     unsubSession()
@@ -366,8 +419,32 @@
     delete globalThis.__ccVsum
   }
 
+  const onVisibility = () => { if (!document.hidden && !S.closed) tick(false) }
+  const onVsumMsg = (msg, _sender, sendResponse) => {
+    if (S.closed || msg?.type !== 'cc-vsum-cmd') return false
+    if (msg.action === 'selection') {
+      if (dock?.state !== 'open') dock?.set('pin')
+      if (dock?.state === 'hidden') dock?.toggle()
+      startToken++ // 取消正在进行的旧视频读取
+      S.tab = 'summary'
+      setData(Src.fromSelection(msg.selectionText))
+      toast(ui, '已载入选中文字，可点击“生成摘要”')
+      sendResponse({ ok: true })
+      return false
+    }
+    if (msg.action === 'open') {
+      if (dock?.state === 'hidden') dock?.toggle()
+      else if (dock?.state === 'peek') dock?.set('pin')
+      sendResponse({ ok: true })
+      return false
+    }
+    dock?.toggle()
+    sendResponse({ ok: true })
+    return false
+  }
+
   // ---------- 拆出去的模块（vsum-util / session / flow / local / tabs .js）：共享的状态和工具放在 C 里 ----------
-  const C = { api, ui, S, V, h, toast, send, VS, Src, render, renderProgress, setData }
+  const C = { api, ui, S, V, h, toast, send, VS, Src, render, renderProgress, renderStream, setData }
   for (const m of ['util', 'session', 'flow', 'local', 'tabs']) globalThis.ccParts.vsum[m](C)
   const {
     actsBar, addNote, ask, cached, chapterList, copy, ensureReady, forgetLocal, grp, importFile, isVideo, jobRecs,
@@ -384,7 +461,7 @@
     sel, send, setData, syncSubLayer, task, tick, toast, trackBar, translateDoc, ui, video
   })
   const { exportData, tabMore } = TABS_.more({
-    S, Src, V, applyAppearance, copy, forgetLocal, grp, h, importFile, isVideo, loadArticleFromSelection,
+    S, Src, V, applyAppearance, copy, ensureReady, forgetLocal, grp, h, importFile, isVideo, loadArticleFromSelection,
     reloadTrack, rememberLocal, render, saveFile, savePrefs, sel, send, sendForTranscribe, setData, sourcePicker,
     store, syncToApp, task, tick, toast, transcribeNow, tsBtn, ui
   })
@@ -405,10 +482,14 @@
   Object.assign(C, { exportData, getSel, rememberEditDoc })
 
   for (const ev of ['wheel', 'touchmove']) {
-    ui.root.addEventListener(ev, () => {
+    bodyEl.addEventListener(ev, () => {
       if (S.tab === 'transcript' && S.prefs.follow && isVideo() && !S.detached && !S.query) {
         S.detached = true
-        render()
+        // 仅局部插入“回到播放处”按钮，不触发整棵面板重建，防止滚轮掉帧与选区丢失
+        if (!contentEl.querySelector('.recenter-pill')) {
+          const btn = h('button', { class: 'recenter-pill', style: 'position:sticky;top:4px;z-index:3;margin-bottom:6px', text: '回到当前播放位置', onclick: () => ((S.detached = false), btn.remove(), tick(true)) })
+          contentEl.prepend(btn)
+        }
       }
     }, { passive: true })
   }
@@ -418,6 +499,8 @@
   globalThis.__ccVsum = { stop, toggle: () => dock.toggle() }
   S.timer = setInterval(tick, 500)
   document.addEventListener('keydown', onKey, true)
+  document.addEventListener('visibilitychange', onVisibility)
+  try { api.runtime.onMessage.addListener(onVsumMsg) } catch {}
   store.get('vsumNotes', []).then((n) => (S.notes = Array.isArray(n) ? n : []))
   store.get('vsumPrefs', null).then((p) => {
     if (p) {

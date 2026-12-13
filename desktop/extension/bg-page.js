@@ -310,10 +310,27 @@ async function startPicker(tab) {
   await injectFiles(tab.id, ccFiles.GROUPS.picker)
 }
 
-/** 打开视频摘要面板（再次注入 = 关闭）。 */
-async function startVsum(tab) {
+/** 打开视频摘要面板：已注入时通过轻量消息切换 / 载入选区，不再重复注入 24 个脚本。 */
+async function startVsum(tab, opts = {}) {
   if (!isWebPage(tab)) throw new Error('当前页面不能使用视频摘要')
+  const selectionText = String(opts?.selectionText || '').trim()
+  const action = selectionText ? 'selection' : String(opts?.action || 'toggle')
+  try {
+    const res = await api.tabs.sendMessage(tab.id, { type: 'cc-vsum-cmd', action, selectionText })
+    if (res?.ok) return
+  } catch {
+    // 尚未注入，走首次注入
+  }
+  try {
+    await api.scripting.executeScript({ target: { tabId: tab.id }, files: ccFiles.GROUPS.vsumCapture, world: 'MAIN' })
+  } catch {
+    // 非视频页或受限页跳过 MAIN 拦截器
+  }
   await injectFiles(tab.id, ccFiles.GROUPS.vsum)
+  if (selectionText) {
+    await sleep(80)
+    await api.tabs.sendMessage(tab.id, { type: 'cc-vsum-cmd', action: 'selection', selectionText }).catch(() => {})
+  }
 }
 
 /** 在当前页面的视频上叠字幕层（再次注入 = 关闭）。 */

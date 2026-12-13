@@ -41,7 +41,53 @@
     $('auLimiter').onchange = () => save({ ...cfg, limiter: $('auLimiter').checked })
     $('auRev').onchange = () => save({ ...cfg, reverb: { ...cfg.reverb, on: !!$('auRev').value, id: $('auRev').value || cfg.reverb.id, mix: null } })
     $('auMix').oninput = () => save({ ...cfg, reverb: { ...cfg.reverb, mix: Number($('auMix').value) } })
-    $('auEq').onchange = () => save({ ...cfg, eq: { on: !!$('auEq').value, id: $('auEq').value || cfg.eq.id } })
+    $('auEq').onchange = () => save({ ...cfg, eq: { ...cfg.eq, on: !!$('auEq').value, id: $('auEq').value || cfg.eq.id } })
+    const eqBox = $('auEqBands')
+    if (eqBox && A.CUSTOM_EQ_FREQS) {
+      const labels = ['60', '230', '910', '3k', '8k', '14k']
+      eqBox.replaceChildren()
+      A.CUSTOM_EQ_FREQS.forEach((freq, idx) => {
+        const col = document.createElement('div')
+        const val = document.createElement('div')
+        val.id = `auEqV${idx}`
+        val.className = 'mute'
+        val.textContent = '0'
+        const inp = document.createElement('input')
+        inp.type = 'range'
+        inp.min = '-12'
+        inp.max = '12'
+        inp.step = '1'
+        inp.id = `auEqB${idx}`
+        inp.style.cssText = 'writing-mode:vertical-lr;direction:rtl;height:68px;width:20px;margin:2px auto'
+        inp.oninput = () => {
+          const next = [...(cfg.eq.custom || [0, 0, 0, 0, 0, 0])]
+          next[idx] = Number(inp.value)
+          save({ ...cfg, eq: { ...cfg.eq, on: true, id: 'custom', custom: next } })
+        }
+        const lb = document.createElement('div')
+        lb.textContent = labels[idx] || String(freq)
+        col.append(val, inp, lb)
+        eqBox.append(col)
+      })
+    }
+    if ($('auEqReset')) {
+      $('auEqReset').onclick = (e) => {
+        e.preventDefault()
+        save({ ...cfg, eq: { ...cfg.eq, custom: [0, 0, 0, 0, 0, 0] } })
+      }
+    }
+    if ($('auMono')) $('auMono').onchange = () => save({ ...cfg, mono: $('auMono').checked })
+    if ($('auBal')) $('auBal').oninput = () => save({ ...cfg, balance: Number($('auBal').value) })
+    if ($('auSitePreset')) {
+      $('auSitePreset').onclick = (e) => {
+        e.preventDefault()
+        if (!host) return
+        const has = !!cfg.sitePresets?.[host]
+        if (has) save(A.setSitePreset(cfg, host, ''))
+        else if (cfg.preset !== 'custom') save(A.setSitePreset(cfg, host, cfg.preset))
+        else $('auSaveMsg').textContent = '请先存成“我的预设”或选一个内置预设再绑定本站'
+      }
+    }
     $('auSiteOff').onclick = async (e) => {
       e.preventDefault()
       const { siteRules } = await api.storage.local.get('siteRules')
@@ -135,6 +181,27 @@
     $('auMix').disabled = !cfg.reverb.on
     $('auMixV').textContent = `${spec.mix} dB`
     $('auEq').value = cfg.eq.on ? cfg.eq.id : ''
+    if ($('auEqCustom')) $('auEqCustom').classList.toggle('hidden', !(cfg.eq.on && cfg.eq.id === 'custom'))
+    if (A.CUSTOM_EQ_FREQS) {
+      A.CUSTOM_EQ_FREQS.forEach((_, idx) => {
+        const g = cfg.eq.custom?.[idx] || 0
+        if ($(`auEqB${idx}`)) $(`auEqB${idx}`).value = String(g)
+        if ($(`auEqV${idx}`)) $(`auEqV${idx}`).textContent = g > 0 ? `+${g}` : String(g)
+      })
+    }
+    if ($('auMono')) $('auMono').checked = !!cfg.mono
+    if ($('auBal')) $('auBal').value = String(cfg.balance || 0)
+    if ($('auBalV')) {
+      const b = cfg.balance || 0
+      $('auBalV').textContent = Math.abs(b) < 0.01 ? '居中' : b < 0 ? `偏左 ${Math.round(-b * 100)}%` : `偏右 ${Math.round(b * 100)}%`
+    }
+    if ($('auSitePreset')) {
+      const sp = host ? cfg.sitePresets?.[host] : ''
+      const spObj = sp ? A.allPresets(cfg).find((x) => x.id === sp) : null
+      $('auSitePreset').classList.toggle('hidden', !host)
+      $('auSitePreset').textContent = spObj ? '取消本站预设记忆' : '记住当前预设用于本站'
+      if ($('auSitePresetInfo')) $('auSitePresetInfo').textContent = spObj ? `本站已绑定预设：${spObj.name}` : '本站使用全局预设'
+    }
     $('auTg').style.left = `${pct(cfg.target)}%`
     $('auCustom').style.opacity = cfg.on ? 1 : 0.5
     $('auSite').textContent = host || '此页面'

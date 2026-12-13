@@ -33,6 +33,7 @@ const ccFiles = (() => {
     'bg-guard.js',
     'bg-defer.js',
     'bg-trans.js',
+    'bg-ai.js',
     'bg-link.js',
     'bg-capture.js',
     'bg-vcache.js',
@@ -55,6 +56,7 @@ const ccFiles = (() => {
     unlock: ['content/unlock.js'],
     bypass: ['bypass.js'],
     stub: ['content/stub.js'],
+    vsumCapture: ['content/vsum-capture.js'],
     vsum: [UI, VDOCK, ...VLOGIC, 'trans-logic.js', 'learn-logic.js', 'content/wordcard.js', 'content/vsum-source.js', 'content/vsession.js', 'content/vsum-style.js', 'content/vsum-transcript.js', 'content/vsum-notes.js', 'content/vsum-comments.js', 'content/vsum-vocab.js', 'content/vsum-mindmap.js', 'content/vsum-more.js', 'content/vsum-dock.js', 'content/vsum-util.js', 'content/vsum-session.js', 'content/vsum-flow.js', 'content/vsum-local.js', 'content/vsum-tabs.js', 'content/vsum.js'],
     subLayer: [UI, VDOCK, ...VLOGIC, 'sublayer-logic.js', 'learn-logic.js', 'content/vsum-source.js', 'content/vsession.js', 'content/wordcard.js', 'content/sublayer-data.js', 'content/sublayer-learn.js', 'content/sublayer-listen.js', 'content/sublayer.js'],
     shot: [UI, 'trans-logic.js', 'content/shot.js'],
@@ -63,6 +65,7 @@ const ccFiles = (() => {
     area: [UI, 'content/area.js'],
     collect: ['content/collect.js'],
     extract: ['content/extract.js'],
+    cmdpalette: [UI, 'content/cmdpalette.js'],
   }
 
   // 显式的依赖表：文件 → 必须排在它前面的文件（读它的头部 / 加载时就要用的全局对象）。
@@ -83,6 +86,7 @@ const ccFiles = (() => {
     'content/writing-options.js': [UI],
     'content/writing-result.js': [],
     'content/writing.js': [UI, 'writing-logic.js', 'content/writing-field.js', 'content/writing-options.js', 'content/writing-result.js'],
+    'content/vsum-capture.js': [],
     'content/vsum-source.js': [UI, 'vsum-logic.js'],
     'content/vsession.js': [UI, 'vsum-logic.js', 'content/vsum-source.js'],
     'content/vsum-style.js': [],
@@ -103,10 +107,11 @@ const ccFiles = (() => {
     'content/sublayer-learn.js': [],
     'content/sublayer-listen.js': [],
     'content/sublayer.js': [UI, VDOCK, 'vsum-logic.js', 'sublayer-logic.js', 'learn-logic.js', 'content/vsession.js', 'content/wordcard.js', 'content/sublayer-data.js', 'content/sublayer-learn.js', 'content/sublayer-listen.js'],
-    'content/shot.js': [UI],
+    'content/shot.js': [UI, 'trans-logic.js'],
     'content/picker.js': [UI],
     'content/excludepick.js': [UI],
     'content/area.js': [UI],
+    'content/cmdpalette.js': [UI],
   }
 
   return { BG_SCRIPTS, BG_MAIN, GROUPS, REQUIRES, ui: UI }

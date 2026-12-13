@@ -3,7 +3,7 @@
 ;(() => {
   const T = (globalThis.ccVsumTabs ||= {})
   T.more = ({
-    S, Src, V, applyAppearance, copy, forgetLocal, grp, h, importFile, isVideo, loadArticleFromSelection,
+    S, Src, V, applyAppearance, copy, ensureReady, forgetLocal, grp, h, importFile, isVideo, loadArticleFromSelection,
     reloadTrack, rememberLocal, render, saveFile, savePrefs, sel, send, sendForTranscribe, setData, sourcePicker,
     store, syncToApp, task, tick, toast, transcribeNow, tsBtn, ui
   }) => {
@@ -11,7 +11,115 @@
       const box = h('div')
       const cards = S.res.cards
       const quotes = S.res.quotes
+      const aiCfg = S.aiCfg || { mode: 'auto', protocol: 'openai', clientProfile: 'clearclip', customUa: '', url: '', key: '', model: '', models: [] }
+      if (!S.aiCfgLoaded) {
+        S.aiCfgLoaded = true
+        store.get('vsumAiCfg', null).then((c) => {
+          if (c && typeof c === 'object') { S.aiCfg = { mode: 'auto', protocol: 'openai', clientProfile: 'clearclip', customUa: '', url: '', key: '', model: '', models: [], ...c }; if (S.tab === 'more') render() }
+        })
+      }
+      const PROTO_OPTS = [
+        ['openai', 'OpenAI Chat 兼容（/chat/completions）'],
+        ['openai_responses', 'OpenAI Responses（/responses）'],
+        ['anthropic', 'Anthropic Messages（/messages）'],
+        ['gemini', 'Google Gemini 原生（:generateContent）'],
+      ]
+      const PROFILE_OPTS = [
+        ['clearclip', '客户端身份：ClearClip 桌面端（去 Origin，推荐）'],
+        ['claude_cli', '客户端身份：Claude Code CLI（专治仅限 CLI 密钥）'],
+        ['codex_cli', '客户端身份：OpenAI Codex CLI'],
+        ['gemini_cli', '客户端身份：Google Gemini CLI'],
+        ['openai_sdk', '客户端身份：OpenAI Node SDK'],
+        ['custom', '客户端身份：自定义 User-Agent'],
+      ]
+      const defaultUrlOf = (p) => (p === 'anthropic' ? 'https://api.anthropic.com/v1' : p === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1')
+      const modeSel = sel([['auto', '自动（优先清影，离线直连）'], ['direct', '仅浏览器直连（多协议 + CLI 伪装）'], ['desktop', '仅清影桌面端']], aiCfg.mode || 'auto', (v) => {
+        S.aiCfg = { ...aiCfg, mode: v }
+        store.set('vsumAiCfg', S.aiCfg)
+        ensureReady().catch(() => {}).finally(() => render())
+      }, 'AI 引擎模式')
+      const protoSel = sel(PROTO_OPTS, aiCfg.protocol || 'openai', (v) => {
+        const nextUrl = !aiCfg.url || Object.values({ a: 'https://api.openai.com/v1', b: 'https://api.anthropic.com/v1', c: 'https://generativelanguage.googleapis.com/v1beta' }).includes(aiCfg.url) ? defaultUrlOf(v) : aiCfg.url
+        S.aiCfg = { ...aiCfg, protocol: v, url: nextUrl }
+        store.set('vsumAiCfg', S.aiCfg)
+        render()
+      }, '接口协议格式')
+      const profSel = sel(PROFILE_OPTS, aiCfg.clientProfile || 'clearclip', (v) => {
+        S.aiCfg = { ...aiCfg, clientProfile: v }
+        store.set('vsumAiCfg', S.aiCfg)
+        render()
+      }, '客户端身份（兼容仅限 CLI 密钥）')
+      const customUaInp = aiCfg.clientProfile === 'custom'
+        ? h('input', { type: 'text', placeholder: '输入自定义 User-Agent（如 claude-cli/1.0.51）', value: aiCfg.customUa || '' })
+        : null
+      const urlInp = h('input', { type: 'text', placeholder: `接口地址（如 ${defaultUrlOf(aiCfg.protocol || 'openai')}，留空复用翻译自定义接口）`, value: aiCfg.url || '' })
+      const keyInp = h('input', { type: 'password', placeholder: 'API Key（本机 Ollama 可留空）', value: aiCfg.key || '' })
+      const modInp = h('input', { type: 'text', placeholder: '手动输入模型名（或点下方“拉取模型”自动选择）', value: aiCfg.model || '' })
+      const fetchedModels = Array.isArray(aiCfg.models) ? aiCfg.models : []
+      const modSel = fetchedModels.length
+        ? sel([['', `已拉取 ${fetchedModels.length} 个模型（点此自动选择）…`], ...fetchedModels.map((m) => [m, m])], fetchedModels.includes(aiCfg.model) ? aiCfg.model : '', (v) => {
+            if (!v) return
+            modInp.value = v
+            S.aiCfg = { ...S.aiCfg, protocol: protoSel.value, clientProfile: profSel.value, customUa: customUaInp ? customUaInp.value.trim() : aiCfg.customUa || '', url: urlInp.value.trim(), key: keyInp.value.trim(), model: v }
+            store.set('vsumAiCfg', S.aiCfg)
+          }, '自动选择已拉取的模型')
+        : null
+      const readForm = () => ({
+        protocol: protoSel.value,
+        clientProfile: profSel.value,
+        customUa: customUaInp ? customUaInp.value.trim() : aiCfg.customUa || '',
+        url: urlInp.value.trim(),
+        key: keyInp.value.trim(),
+      })
+
       box.append(
+        grp('AI 引擎（清影 / 浏览器直连双引擎）',
+          h('div', { class: 'mute', text: '完整支持 4 种协议 + CLI 请求头伪装（自动去除浏览器 Origin，兼容仅限 CLI 的中转站密钥）。填好接口与密钥后可一键拉取模型并测试连接。' }),
+          h('div', { class: 'ai-grid' },
+            modeSel, protoSel, profSel, customUaInp, urlInp, keyInp, modSel, modInp,
+            S.aiNeedGrant && h('div', { class: 'card' },
+              h('div', { text: `需要先授予扩展访问 ${S.aiNeedGrant.replace(/\/\*$/, '')} 的跨域权限，否则浏览器会拦截请求。` }),
+              h('div', { class: 'tools', style: 'margin-top:6px' },
+                h('button', { text: '一键授权此接口域名 ↗', onclick: () => send({ type: 'cc-open-grant', origin: S.aiNeedGrant }) }))),
+            h('div', { class: 'tools' },
+              h('button', { class: 'sec', text: '拉取模型列表', onclick: async () => {
+                const payload = readForm()
+                S.aiNeedGrant = ''
+                toast(ui, '正在拉取可用模型列表…')
+                const r = await send({ type: 'cc-ai-models', ...payload })
+                if (!r?.ok) {
+                  if (r?.code === 'no_host_perm' && r.origin) { S.aiNeedGrant = r.origin; render() }
+                  return toast(ui, r?.error || '拉取模型失败', true, 6000)
+                }
+                const list = Array.isArray(r.models) ? r.models : []
+                const nextModel = modInp.value.trim() || list[0] || ''
+                S.aiCfg = { ...aiCfg, mode: modeSel.value, ...payload, model: nextModel, models: list }
+                await store.set('vsumAiCfg', S.aiCfg)
+                toast(ui, `已拉取 ${list.length} 个模型${nextModel ? `，当前选中 ${nextModel}` : ''}`)
+                render()
+              } }),
+              h('button', { class: 'sec', text: '测试连接', onclick: async () => {
+                const payload = { ...readForm(), model: modInp.value.trim() }
+                S.aiNeedGrant = ''
+                toast(ui, '正在测试接口连通性…')
+                const r = await send({ type: 'cc-ai-test', ...payload })
+                if (!r?.ok) {
+                  if (r?.code === 'no_host_perm' && r.origin) { S.aiNeedGrant = r.origin; render() }
+                  return toast(ui, r?.error || '测试连接失败', true, 6000)
+                }
+                toast(ui, `连接成功（${r.ms}ms）：${r.reply}`)
+              } }),
+              h('button', { text: '保存并检测引擎', onclick: async () => {
+                S.aiCfg = { ...aiCfg, mode: modeSel.value, ...readForm(), model: modInp.value.trim() }
+                await store.set('vsumAiCfg', S.aiCfg)
+                try {
+                  const st = await ensureReady()
+                  toast(ui, st.engine === 'direct' ? `已切换到浏览器直连（${st.model}）` : '已连接到清影桌面端')
+                } catch (e) {
+                  toast(ui, e.message, true, 5000)
+                }
+                render()
+              } })))),
         grp('清影里的缓存',
           h('div', { class: 'mute', text: '把这个视频的摘要和翻译同步到清影应用。收藏生词时也会自动同步（可在清影的生词本里关掉）；在生词本里选“打开视频并恢复缓存”会取回到这里。' }),
           h('div', { class: 'tools' }, h('button', { class: 'sec', text: '同步到清影', onclick: syncToApp }))),
@@ -33,6 +141,18 @@
         grp('导出',
         h('div', { class: 'tools' },
           h('button', { class: 'sec', text: '下载 Markdown', onclick: () => saveFile(V.fileName(S.data.title, 'md'), V.toMarkdown(exportData(true)), 'text/markdown') }),
+          h('button', { class: 'sec', text: '导出学习笔记（含本页高亮）', title: '把视频摘要、笔记、字幕文稿与本页网页高亮合并导出为 Markdown', onclick: async () => {
+            let md = V.toMarkdown(exportData(true))
+            try {
+              const hlAll = (await store.get('hlData', {})) || {}
+              const pageHls = hlAll[location.href] || []
+              if (pageHls.length) {
+                md += '\n\n## 本页网页高亮与批注\n\n' + pageHls.map((x) => `- ${x.text}${x.note ? `\n  > 批注：${x.note}` : ''}`).join('\n') + '\n'
+              }
+            } catch {}
+            saveFile(V.fileName((S.data.title || 'study') + '-学习笔记', 'md'), md, 'text/markdown')
+            toast(ui, '已导出综合学习笔记')
+          } }),
           h('button', { class: 'sec', text: '复制到剪贴板（含文稿）', onclick: () => copy(V.toMarkdown(exportData(true)), ' Markdown') }),
           h('button', { class: 'sec', text: '存进清影的摘录', onclick: saveNote }),
           h('button', { class: 'sec', text: '发到 Obsidian', onclick: toObsidian }),

@@ -41,8 +41,8 @@
 
     /** 在线字幕读不到时的补救：已记住的本地字幕 → 让清影用 yt-dlp 取在线字幕 → （可选）自动转写。 */
     async function recover(d) {
-      S.hasLocal = !!(await savedLocal())
       const saved = await savedLocal()
+      S.hasLocal = !!saved
       if (S.data !== d) return
       if (saved?.lines?.length) {
         setData({ ...d, lines: saved.lines, track: `${saved.name}（本地字幕）`, noSubtitle: false, note: '', fromLocal: true })
@@ -92,13 +92,18 @@
 
     function importFile() {
       const inp = h('input', { type: 'file', accept: '.srt,.vtt,.txt,.md,.json', style: 'display:none' })
+      const cleanup = () => { inp.remove(); window.removeEventListener('focus', onFocus) }
+      const onFocus = () => setTimeout(() => { if (!inp.files?.length) cleanup() }, 400)
+      inp.oncancel = cleanup
       inp.onchange = async () => {
         const f = inp.files?.[0]
+        cleanup()
         if (!f) return
         const d = { ...Src.fromText(await f.text(), f.name), url: S.data?.url || location.href, title: S.data?.title || f.name }
         setData(d)
         rememberLocal(f.name, d)
       }
+      window.addEventListener('focus', onFocus, { once: true })
       ui.add(inp)
       inp.click()
     }

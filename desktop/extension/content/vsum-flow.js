@@ -13,6 +13,7 @@
     const putCache = (...a) => C.putCache(...a)
     const rememberEditDoc = (...a) => C.rememberEditDoc(...a)
     const render = (...a) => C.render(...a)
+    const renderProgress = (...a) => C.renderProgress(...a)
     const run = (...a) => C.run(...a)
     const sel = (...a) => C.sel(...a)
     const setData = (...a) => C.setData(...a)
@@ -47,16 +48,17 @@
       const audio = v === 'audio'
       if (audio && S.status?.transcribe === false) return toast(ui, '清影里还没有配置语音转文字：到“设置 → AI”选择本机 whisper.cpp 或填写接口', true, 6000)
       const url = S.data.url
-      const key = audio ? `stt:${url}` : `sub2:${url}:${v}`
+      const key = audio ? `tr2:${url}` : `sub2:${url}:${v}`
       S.busy = true
       render()
       try {
-        let r = await cached(key)
+        let r = (await cached(key)) || (audio ? await cached(`stt:${url}`) : null)
         if (!r) {
           r = await submit(audio ? { kind: 'transcribe', url, title: S.data.title, track: 'audio' } : { kind: 'subtitles', url, title: S.data.title, track: v }, audio ? 'transcribe' : 'subtitles', key)
           if (r?.lines?.length) putCache(key, r)
         }
         if (!r?.lines?.length) throw new Error(audio ? '没有识别出任何语音' : '这条字幕是空的')
+        if (S.closed || (S.data?.url || location.href) !== url) return
         setData({ ...S.data, lines: r.lines, durationMs: r.durationMs || S.data.durationMs || 0, track: r.track, noSubtitle: false, fetchFailed: false, note: '', trackUrl: '' })
         toast(ui, `${audio ? '转写' : '字幕'}完成，共 ${r.lines.length} 句`)
       } catch (e) {
@@ -91,8 +93,9 @@
     }
 
     /** 转写进行中：把已经识别出来的先显示在文稿里（不重置摘要等结果，也不存缓存）。 */
-    function showPartial(p) {
+    function showPartial(p, targetUrl = '') {
       if (S.closed || !S.data || !p?.lines?.length) return
+      if (targetUrl && (S.data.url || location.href) !== targetUrl) return
       // 识别过程中用户改过的句子（按时间对应）一直保留
       const lines = S.liveEdits?.size ? p.lines.map((l) => (S.liveEdits.has(l.t) ? { ...l, text: S.liveEdits.get(l.t), src: l.text } : l)) : p.lines
       S.data = { ...S.data, lines, durationMs: p.durationMs || S.data.durationMs || 0, track: `清影转写（识别中 ${Math.round((p.progress || 0) * 100)}%）`, streaming: true, noSubtitle: false, note: '', trackUrl: '' }
@@ -113,10 +116,11 @@
         let r = await cached(key)
         if (!r) {
           // 识别出多少先显示多少；全部识别完后用完整结果覆盖，保证每句都有
-          r = await submit({ kind: 'transcribe', url, title, lang: spokenHint(S.data) }, 'transcribe', key, showPartial)
+          r = await submit({ kind: 'transcribe', url, title, lang: spokenHint(S.data) }, 'transcribe', key, (p) => showPartial(p, url))
           if (r?.lines?.length) putCache(key, r)
         }
         if (!r?.lines?.length) throw new Error('没有识别出任何语音')
+        if (S.closed || (S.data?.url || location.href) !== url) return
         // 识别过程中改过的句子：按时间带到最终结果上，并记在本地
         let finalLines = r.lines
         if (S.liveEdits?.size) {
@@ -141,10 +145,13 @@
     async function task(kind, extra, apply, cache = true) {
       if (S.busy) return toast(ui, '上一个任务还在进行', true)
       if (!S.data?.lines.length) return toast(ui, '还没有文稿', true)
+      const snapData = S.data
       S.busy = true
       render()
       try {
-        apply(await run(kind, extra, cache))
+        const out = await run(kind, extra, cache)
+        if (S.closed || S.data !== snapData) return
+        apply(out)
         S.restored = 0
         persist()
       } catch (e) {
@@ -176,7 +183,7 @@
           onProgress: (done, total) => {
             job.done = done
             job.total = total
-            if (S.job === job && !S.closed) render()
+            if (S.job === job && !S.closed) renderProgress()
           },
         })
         if (S.data !== d) return
