@@ -110,6 +110,7 @@ test('其他消息：缺字段、类型不对、超长、列表太多', () => {
   assert.equal(check({ type: 'cc-shot', vw: 100 }, content).code, 'bad_request', '缺 rect')
   assert.equal(check({ type: 'cc-shot', rect: { x: 1, y: 2, w: 30, h: 40 }, vw: 1200 }, content).ok, true)
   assert.equal(check({ type: 'cc-ai-name', items: Array(LIM.BATCH_ITEMS + 1).fill({ kind: 'image' }) }, page).ok, false)
+  assert.equal(check({ type: 'cc-cmd-exec', cmd: 'openOptions', hash: 'ai' }, content).msg.hash, 'ai')
 })
 
 test('选中文字 / 翻译窗文字：超长的截断（处理函数本来就只取前 5000 字），不拒绝', () => {

@@ -195,7 +195,30 @@
   $('spOpenVsum').onclick = () => runOnTab({ type: 'cc-run', action: 'vsum' })
   $('spRefreshVsum').onclick = () => void renderVsumSessions()
   $('actWebTrans').onclick = () => runOnTab({ type: 'cc-run', action: 'webtrans', mode: 'toggle' })
-  $('actCollage').onclick = () => api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') })
+  $('actCollage').onclick = async () => {
+    const tab = await activeTab()
+    const opts = { url: api.runtime.getURL('overview.html?collage=1') }
+    if (tab && typeof tab.index === 'number') {
+      opts.index = tab.index + 1
+      if (tab.windowId != null) opts.windowId = tab.windowId
+    }
+    await api.tabs.create(opts)
+  }
+  for (const a of document.querySelectorAll('a[href="tabs.html"]')) {
+    a.addEventListener('click', async (e) => {
+      e.preventDefault()
+      const r = await api.runtime.sendMessage({ type: 'cc-tabstash', op: 'open-page' }).catch(() => null)
+      if (!r?.ok) {
+        const tab = await activeTab()
+        const opts = { url: api.runtime.getURL('tabs.html') }
+        if (tab && typeof tab.index === 'number') {
+          opts.index = tab.index + 1
+          if (tab.windowId != null) opts.windowId = tab.windowId
+        }
+        await api.tabs.create(opts)
+      }
+    })
+  }
   $('actSaveMd').onclick = () => runOnTab({ type: 'cc-page-save', action: 'md' })
   $('refreshGrabs').onclick = renderGrabs
 

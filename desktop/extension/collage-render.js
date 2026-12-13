@@ -1739,49 +1739,85 @@
         )
       } else if (a.type === 'bubble') {
         drawSpeechBubble(ctx, a, st)
-      } else if (a.type === 'pen' && Array.isArray(a.nodes) && a.nodes.length >= 2) {
+      } else if (a.type === 'pen' && Array.isArray(a.nodes) && a.nodes.length >= 1) {
         const nodes = a.nodes
-        ctx.beginPath()
-        ctx.moveTo(nodes[0].x, nodes[0].y)
-        for (let i = 1; i < nodes.length; i++) {
-          const p0 = nodes[i - 1]
-          const p1 = nodes[i]
-          ctx.bezierCurveTo(p0.outX ?? p0.x, p0.outY ?? p0.y, p1.inX ?? p1.x, p1.inY ?? p1.y, p1.x, p1.y)
-        }
-        if (a.closed) {
-          const last = nodes[nodes.length - 1]
-          const first = nodes[0]
-          ctx.bezierCurveTo(last.outX ?? last.x, last.outY ?? last.y, first.inX ?? first.x, first.inY ?? first.y, first.x, first.y)
-          ctx.closePath()
-          if (a.fill && a.fill !== 'none') { ctx.fillStyle = a.fill; ctx.fill() }
-        }
-        ctx.stroke()
-        if (!a.closed) {
-          const ep = resolveEndpointDef(a.endpoint, 'none', 'none')
-          const n0 = nodes[0], n1 = nodes[1]
-          const last = nodes[nodes.length - 1], prev = nodes[nodes.length - 2]
-          const aStart = (n0.outX !== n0.x || n0.outY !== n0.y) ? Math.atan2(n0.y - n0.outY, n0.x - n0.outX) : Math.atan2(n0.y - n1.y, n0.x - n1.x)
-          const aEnd = (last.inX !== last.x || last.inY !== last.y) ? Math.atan2(last.y - last.inY, last.x - last.inX) : Math.atan2(last.y - prev.y, last.x - prev.x)
-          drawEndpointMarker(ctx, ep.start, n0.x, n0.y, aStart, ctx.lineWidth, a.color || '#ef4444')
-          drawEndpointMarker(ctx, ep.end, last.x, last.y, aEnd, ctx.lineWidth, a.color || '#ef4444')
+        if (nodes.length >= 2) {
+          ctx.beginPath()
+          ctx.moveTo(nodes[0].x, nodes[0].y)
+          for (let i = 1; i < nodes.length; i++) {
+            const p0 = nodes[i - 1]
+            const p1 = nodes[i]
+            ctx.bezierCurveTo(p0.outX ?? p0.x, p0.outY ?? p0.y, p1.inX ?? p1.x, p1.inY ?? p1.y, p1.x, p1.y)
+          }
+          if (a.closed) {
+            const last = nodes[nodes.length - 1]
+            const first = nodes[0]
+            ctx.bezierCurveTo(last.outX ?? last.x, last.outY ?? last.y, first.inX ?? first.x, first.inY ?? first.y, first.x, first.y)
+            ctx.closePath()
+            if (a.fill && a.fill !== 'none') { ctx.fillStyle = a.fill; ctx.fill() }
+          }
+          ctx.stroke()
+          if (!a.closed) {
+            const ep = resolveEndpointDef(a.endpoint, 'none', 'none')
+            const n0 = nodes[0], n1 = nodes[1]
+            const last = nodes[nodes.length - 1], prev = nodes[nodes.length - 2]
+            const aStart = (n0.outX !== n0.x || n0.outY !== n0.y) ? Math.atan2(n0.y - n0.outY, n0.x - n0.outX) : Math.atan2(n0.y - n1.y, n0.x - n1.x)
+            const aEnd = (last.inX !== last.x || last.inY !== last.y) ? Math.atan2(last.y - last.inY, last.x - last.inX) : Math.atan2(last.y - prev.y, last.x - prev.x)
+            drawEndpointMarker(ctx, ep.start, n0.x, n0.y, aStart, ctx.lineWidth, a.color || '#ef4444')
+            drawEndpointMarker(ctx, ep.end, last.x, last.y, aEnd, ctx.lineWidth, a.color || '#ef4444')
+          }
         }
         if (showOverlay && (a.id === st.selAnnoId || st.penDraftId === a.id)) {
-          const hr = Math.max(4.5, 5.5 / (scale || 1))
+          const s = scale || 1
+          const hr = Math.max(4.5, 5.5 / s)
+          const hDotR = Math.max(3.8, 4.6 / s)
+          const activeH = st.activePenHandle && st.activePenHandle.annoId === a.id ? st.activePenHandle : null
+          const hoverH = st.hoverPenHandle && st.hoverPenHandle.annoId === a.id ? st.hoverPenHandle : null
           ctx.save()
           ctx.setLineDash([])
-          for (const n of nodes) {
-            ctx.strokeStyle = '#6366f1'
-            ctx.lineWidth = Math.max(1, 1.2 / (scale || 1))
-            ctx.beginPath()
-            ctx.moveTo(n.inX ?? n.x, n.inY ?? n.y)
-            ctx.lineTo(n.outX ?? n.x, n.outY ?? n.y)
-            ctx.stroke()
-            ctx.fillStyle = '#ffffff'
-            ctx.fillRect(n.x - hr, n.y - hr, hr * 2, hr * 2)
-            ctx.strokeRect(n.x - hr, n.y - hr, hr * 2, hr * 2)
-            ctx.fillStyle = '#6366f1'
-            ctx.beginPath(); ctx.arc(n.inX ?? n.x, n.inY ?? n.y, hr * 0.65, 0, Math.PI * 2); ctx.fill()
-            ctx.beginPath(); ctx.arc(n.outX ?? n.x, n.outY ?? n.y, hr * 0.65, 0, Math.PI * 2); ctx.fill()
+          for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i]
+            const inX = n.inX ?? n.x
+            const inY = n.inY ?? n.y
+            const outX = n.outX ?? n.x
+            const outY = n.outY ?? n.y
+            const hasIn = Math.hypot(inX - n.x, inY - n.y) > 1.5
+            const hasOut = Math.hypot(outX - n.x, outY - n.y) > 1.5
+            const isNodeHot = (activeH?.kind === 'node' && activeH.idx === i) || (hoverH?.kind === 'node' && hoverH.idx === i)
+            const isInHot = (activeH?.kind === 'in' && activeH.idx === i) || (hoverH?.kind === 'in' && hoverH.idx === i)
+            const isOutHot = (activeH?.kind === 'out' && activeH.idx === i) || (hoverH?.kind === 'out' && hoverH.idx === i)
+
+            if (hasIn || hasOut) {
+              ctx.strokeStyle = (isInHot || isOutHot || isNodeHot) ? '#ec4899' : '#6366f1'
+              ctx.lineWidth = Math.max(1.1, 1.4 / s)
+              ctx.beginPath()
+              if (hasIn) { ctx.moveTo(inX, inY); ctx.lineTo(n.x, n.y) }
+              if (hasOut) { ctx.moveTo(n.x, n.y); ctx.lineTo(outX, outY) }
+              ctx.stroke()
+            }
+
+            // 锚点方块（首节点在草稿可闭合时用青色提示）
+            const nodeR = isNodeHot ? hr * 1.18 : hr
+            ctx.fillStyle = isNodeHot ? '#ec4899' : (st.penDraftId === a.id && i === 0 && nodes.length >= 3 ? '#38bdf8' : '#ffffff')
+            ctx.strokeStyle = isNodeHot ? '#ffffff' : '#6366f1'
+            ctx.lineWidth = Math.max(1.4, 1.8 / s)
+            ctx.fillRect(n.x - nodeR, n.y - nodeR, nodeR * 2, nodeR * 2)
+            ctx.strokeRect(n.x - nodeR, n.y - nodeR, nodeR * 2, nodeR * 2)
+
+            if (hasIn) {
+              const r = isInHot ? hDotR * 1.25 : hDotR
+              ctx.fillStyle = isInHot ? '#ec4899' : '#ffffff'
+              ctx.strokeStyle = isInHot ? '#ffffff' : '#6366f1'
+              ctx.lineWidth = Math.max(1.4, 1.7 / s)
+              ctx.beginPath(); ctx.arc(inX, inY, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+            }
+            if (hasOut) {
+              const r = isOutHot ? hDotR * 1.25 : hDotR
+              ctx.fillStyle = isOutHot ? '#ec4899' : '#ffffff'
+              ctx.strokeStyle = isOutHot ? '#ffffff' : '#6366f1'
+              ctx.lineWidth = Math.max(1.4, 1.7 / s)
+              ctx.beginPath(); ctx.arc(outX, outY, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+            }
           }
           ctx.restore()
         }
@@ -1902,6 +1938,21 @@
         ctx.stroke()
         drawEndpointMarker(ctx, ep.start, a.x, a.y, ang + Math.PI, ctx.lineWidth, a.color || '#ef4444')
         drawEndpointMarker(ctx, ep.end, a.x2, a.y2, ang, ctx.lineWidth, a.color || '#ef4444')
+        if (showOverlay && st.selAnnoId === a.id && !a.locked) {
+          const hr = Math.max(5.5, 6.5 / (scale || 1))
+          ctx.save()
+          ctx.setLineDash([])
+          ctx.fillStyle = '#ffffff'
+          ctx.strokeStyle = '#ec4899'
+          ctx.lineWidth = Math.max(1.8, 2 / (scale || 1))
+          for (const [hx, hy] of [[a.x, a.y], [a.x2, a.y2]]) {
+            ctx.beginPath()
+            ctx.arc(hx, hy, hr, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
       } else if (a.type === 'brace') {
         const dx = a.x2 - a.x
         const dy = a.y2 - a.y
@@ -1951,6 +2002,21 @@
           }
         }
         ctx.stroke()
+        if (showOverlay && st.selAnnoId === a.id && !a.locked) {
+          const hr = Math.max(5.5, 6.5 / (scale || 1))
+          ctx.save()
+          ctx.setLineDash([])
+          ctx.fillStyle = '#ffffff'
+          ctx.strokeStyle = '#ec4899'
+          ctx.lineWidth = Math.max(1.8, 2 / (scale || 1))
+          for (const [hx, hy] of [[a.x, a.y], [a.x2, a.y2]]) {
+            ctx.beginPath()
+            ctx.arc(hx, hy, hr, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
       } else if (a.type === 'curveArrow') {
         const cx = Number.isFinite(a.cx) ? a.cx : (a.x + a.x2) / 2
         const cy = Number.isFinite(a.cy) ? a.cy : (a.y + a.y2) / 2
@@ -1968,14 +2034,38 @@
         ctx.lineTo(a.x2 - headLen * Math.cos(ang + Math.PI / 6), a.y2 - headLen * Math.sin(ang + Math.PI / 6))
         ctx.closePath()
         ctx.fill()
-        if (showOverlay && a.id === st.selAnnoId) {
+        if (showOverlay && a.id === st.selAnnoId && !a.locked) {
+          const s = scale || 1
+          const hr = Math.max(5.5, 6.5 / s)
+          ctx.save()
+          ctx.strokeStyle = 'rgba(236, 72, 153, 0.48)'
+          ctx.lineWidth = Math.max(1, 1.3 / s)
+          ctx.setLineDash([4 / s, 3 / s])
+          ctx.beginPath()
+          ctx.moveTo(a.x, a.y)
+          ctx.lineTo(cx, cy)
+          ctx.lineTo(a.x2, a.y2)
+          ctx.stroke()
+          ctx.setLineDash([])
+          // 起终点手柄
+          ctx.fillStyle = '#ffffff'
+          ctx.strokeStyle = '#ec4899'
+          ctx.lineWidth = Math.max(1.8, 2 / s)
+          for (const [hx, hy] of [[a.x, a.y], [a.x2, a.y2]]) {
+            ctx.beginPath()
+            ctx.arc(hx, hy, hr, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.stroke()
+          }
+          // 中点弯曲控制手柄
           ctx.fillStyle = '#ec4899'
           ctx.strokeStyle = '#ffffff'
-          ctx.lineWidth = Math.max(1.5, 2 / (scale || 1))
+          ctx.lineWidth = Math.max(1.5, 2 / s)
           ctx.beginPath()
-          ctx.arc(cx, cy, Math.max(6, 7 / (scale || 1)), 0, Math.PI * 2)
+          ctx.arc(cx, cy, Math.max(6, 7 / s), 0, Math.PI * 2)
           ctx.fill()
           ctx.stroke()
+          ctx.restore()
         }
       } else if (a.type === 'measure') {
         const dx = a.x2 - a.x
@@ -2957,8 +3047,30 @@
     }
   }
 
-  /** 主渲染入口：将当前拼图状态完整绘制到目标 2D 上下文。 */
-  function renderToContext(
+  /** 构建套壳内窗裁切路径（供底层与标注遮罩层复用）。 */
+  function clipMockupInner(ctx, mockup) {
+    ctx.beginPath()
+    const innerRad = mockup.style === 'phone' ? Math.max(8, mockup.radius - mockup.sideBezel) : Math.max(0, mockup.radius - 1)
+    if (mockup.style === 'phone') {
+      roundedRectPath(ctx, mockup.contentX, mockup.contentY, mockup.contentW, mockup.contentH, innerRad)
+    } else {
+      const x0 = mockup.contentX
+      const y0 = mockup.contentY
+      const w0 = mockup.contentW
+      const h0 = mockup.contentH
+      ctx.moveTo(x0, y0)
+      ctx.lineTo(x0 + w0, y0)
+      ctx.lineTo(x0 + w0, y0 + h0 - innerRad)
+      ctx.arcTo(x0 + w0, y0 + h0, x0 + w0 - innerRad, y0 + h0, innerRad)
+      ctx.lineTo(x0 + innerRad, y0 + h0)
+      ctx.arcTo(x0, y0 + h0, x0, y0 + h0 - innerRad, innerRad)
+      ctx.closePath()
+    }
+    ctx.clip()
+  }
+
+  /** 仅渲染静态底层场景（背景、套壳、参考网格、图片/对比分屏、外框、页眉页脚），不含标注与交互覆盖层。 */
+  function renderBaseToContext(
     ctx,
     st,
     layout,
@@ -2970,9 +3082,8 @@
       outH = layout.canvasH,
       viewOffsetX = 0,
       viewOffsetY = 0,
-      viewW = layout.canvasW,
-      viewH = layout.canvasH,
       showOverlay = false,
+      skipGrid = false,
     } = {},
   ) {
     ctx.save()
@@ -2992,30 +3103,10 @@
     ctx.translate(-(offsetX + viewOffsetX), -(offsetY + viewOffsetY))
 
     if (mockup.active) {
-      // 外层壁纸背景 + 设备/窗口套壳
       fillCanvasBg(ctx, st, 0, 0, mockup.totalW, mockup.totalH, showOverlay, scale)
       drawMockupShell(ctx, st, mockup)
-      // 裁切并平移进入内容区域
       ctx.save()
-      ctx.beginPath()
-      const innerRad = mockup.style === 'phone' ? Math.max(8, mockup.radius - mockup.sideBezel) : Math.max(0, mockup.radius - 1)
-      if (mockup.style === 'phone') {
-        roundedRectPath(ctx, mockup.contentX, mockup.contentY, mockup.contentW, mockup.contentH, innerRad)
-      } else {
-        // 顶部直角贴合标题栏，底部跟随窗口圆角
-        const x0 = mockup.contentX
-        const y0 = mockup.contentY
-        const w0 = mockup.contentW
-        const h0 = mockup.contentH
-        ctx.moveTo(x0, y0)
-        ctx.lineTo(x0 + w0, y0)
-        ctx.lineTo(x0 + w0, y0 + h0 - innerRad)
-        ctx.arcTo(x0 + w0, y0 + h0, x0 + w0 - innerRad, y0 + h0, innerRad)
-        ctx.lineTo(x0 + innerRad, y0 + h0)
-        ctx.arcTo(x0, y0 + h0, x0, y0 + h0 - innerRad, innerRad)
-        ctx.closePath()
-      }
-      ctx.clip()
+      clipMockupInner(ctx, mockup)
       ctx.fillStyle = '#ffffff'
       ctx.fillRect(mockup.contentX, mockup.contentY, mockup.contentW, mockup.contentH)
       ctx.translate(mockup.contentX, mockup.contentY)
@@ -3027,8 +3118,7 @@
       fillCanvasBg(ctx, st, 0, 0, layout.canvasW, layout.canvasH, showOverlay, scale)
     }
 
-    // 参考网格线（仅预览）
-    if (showOverlay && st.showGrid && !st.canvasCrop) {
+    if (showOverlay && !skipGrid && st.showGrid && !st.canvasCrop) {
       ctx.save()
       ctx.strokeStyle = darkBg ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.08)'
       ctx.lineWidth = Math.max(0.8, 1 / scale)
@@ -3047,8 +3137,6 @@
     }
 
     const byId = new Map(st.items.map((x, idx) => [x.id, { it: x, idx }]))
-
-    // 1. 绘制图片层（对比分屏模式或常规/自由模式）
     if (st.workMode === 'compare' && layout.compare) {
       drawCompareScene(ctx, st, layout, byId, darkBg, showOverlay, scale)
     } else {
@@ -3059,17 +3147,55 @@
       }
     }
 
-    // 2. 绘制画布外框装饰 & 页眉页脚 & 聚光灯遮罩
     drawCanvasFrame(ctx, st, layout)
     drawHeaderFooter(ctx, st, layout, darkBg)
-    drawObfuscateOutLayer(ctx, st, layout.canvasW, layout.canvasH, scale, mockup.contentX, mockup.contentY, viewOffsetX, viewOffsetY, offsetX, offsetY, showOverlay)
-    drawSpotlightLayer(ctx, st, layout.canvasW, layout.canvasH, showOverlay, scale)
 
-    // 如果开启了套壳美化，解除内窗裁切并保持内容坐标系平移，允许放大镜/箭头自然越界悬浮
+    if (mockup.active) ctx.restore()
+    ctx.restore()
+  }
+
+  /** 仅渲染动态前景层（聚光灯/外围打码、标注、水印、选中框、参考线、裁切遮罩），假定底层已绘制到 ctx。 */
+  function renderOverlayToContext(
+    ctx,
+    st,
+    layout,
+    {
+      scale = 1,
+      offsetX = 0,
+      offsetY = 0,
+      viewOffsetX = 0,
+      viewOffsetY = 0,
+      viewW = layout.canvasW,
+      viewH = layout.canvasH,
+      showOverlay = false,
+    } = {},
+  ) {
+    ctx.save()
+    const hasApron = showOverlay && Boolean(st.canvasCrop)
+    const mockup = !hasApron && st.mockupStyle && st.mockupStyle !== 'none'
+      ? C.computeMockupMetrics(layout.canvasW, layout.canvasH, st)
+      : { active: false, totalW: layout.canvasW, totalH: layout.canvasH, contentX: 0, contentY: 0, contentW: layout.canvasW, contentH: layout.canvasH, radius: 0 }
+
+    ctx.scale(scale, scale)
+    ctx.translate(-(offsetX + viewOffsetX), -(offsetY + viewOffsetY))
+
+    const byId = new Map(st.items.map((x, idx) => [x.id, { it: x, idx }]))
+
     if (mockup.active) {
-      ctx.restore()
+      const hasMaskAnno = (st.annotations || []).some((a) => a && a.visible !== false && (a.type === 'obfuscateOut' || a.type === 'spotlight'))
+      if (hasMaskAnno) {
+        ctx.save()
+        clipMockupInner(ctx, mockup)
+        ctx.translate(mockup.contentX, mockup.contentY)
+        drawObfuscateOutLayer(ctx, st, layout.canvasW, layout.canvasH, scale, mockup.contentX, mockup.contentY, viewOffsetX, viewOffsetY, offsetX, offsetY, showOverlay)
+        drawSpotlightLayer(ctx, st, layout.canvasW, layout.canvasH, showOverlay, scale)
+        ctx.restore()
+      }
       ctx.save()
       ctx.translate(mockup.contentX, mockup.contentY)
+    } else {
+      drawObfuscateOutLayer(ctx, st, layout.canvasW, layout.canvasH, scale, mockup.contentX, mockup.contentY, viewOffsetX, viewOffsetY, offsetX, offsetY, showOverlay)
+      drawSpotlightLayer(ctx, st, layout.canvasW, layout.canvasH, showOverlay, scale)
     }
 
     // 3. 绘制标注、放大镜与马赛克打码层
@@ -3286,6 +3412,19 @@
     ctx.restore()
   }
 
+  /** 主渲染入口：将当前拼图状态完整绘制到目标 2D 上下文（支持传入已缓存的 baseCanvas 免重绘底层）。 */
+  function renderToContext(ctx, st, layout, opts = {}) {
+    const outW = opts.outW ?? layout.canvasW
+    const outH = opts.outH ?? layout.canvasH
+    if (opts.baseCanvas && opts.baseCanvas.width === outW && opts.baseCanvas.height === outH) {
+      ctx.clearRect(0, 0, outW, outH)
+      ctx.drawImage(opts.baseCanvas, 0, 0)
+    } else {
+      renderBaseToContext(ctx, st, layout, opts)
+    }
+    renderOverlayToContext(ctx, st, layout, opts)
+  }
+
   globalThis.ccCollageRender = {
     drawVectorStamp,
     roundedRectPath,
@@ -3294,6 +3433,8 @@
     fillCanvasBg,
     drawCropOverlay,
     setAsyncRedrawHook,
+    renderBaseToContext,
+    renderOverlayToContext,
     renderToContext,
   }
 })()

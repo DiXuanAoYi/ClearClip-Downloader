@@ -828,6 +828,9 @@ pub struct LiveSettings {
     pub audio_lang: String,
     /// local（本机 SenseVoice）/ cloud（云端语音识别）
     pub audio_stt: String,
+    /// 是否同时将识别出的语音翻译为目标语言（默认 false：直出识别原文，响应最快）
+    #[serde(default)]
+    pub audio_translate: bool,
     pub audio_bilingual: bool,
     /// 听什么：system（电脑正在播放的声音）/ mic（麦克风）
     pub audio_source: String,
@@ -895,6 +898,7 @@ impl Default for LiveSettings {
             manga_names: true,
             audio_lang: String::new(),
             audio_stt: "local".into(),
+            audio_translate: false,
             audio_bilingual: true,
             audio_source: "system".into(),
             audio_draft: true,

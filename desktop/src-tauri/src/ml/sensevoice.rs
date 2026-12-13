@@ -43,6 +43,14 @@ pub fn bin_name() -> &'static str {
     }
 }
 
+pub fn offline_bin_name() -> &'static str {
+    if cfg!(windows) {
+        "sherpa-onnx-offline.exe"
+    } else {
+        "sherpa-onnx-offline"
+    }
+}
+
 pub fn dir_of(data_dir: &Path) -> PathBuf {
     data_dir.join("sensevoice")
 }
@@ -69,6 +77,17 @@ pub fn find_bin(data_dir: &Path) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|d| exts.iter().map(|e| d.join(format!("sherpa-onnx-vad-with-offline-asr{e}"))).find(|p| p.is_file()))
+}
+
+/// 不带 VAD 的离线识别程序（用于已由前端切好句的实时语音，避免重复加载与运行 Silero VAD）。
+pub fn find_offline_bin(data_dir: &Path) -> Option<PathBuf> {
+    let managed = runtime_dir(data_dir).join(offline_bin_name());
+    if managed.is_file() {
+        return Some(managed);
+    }
+    let exts: &[&str] = if cfg!(windows) { &["", ".exe"] } else { &[""] };
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|d| exts.iter().map(|e| d.join(format!("sherpa-onnx-offline{e}"))).find(|p| p.is_file()))
 }
 
 pub fn find_files(data_dir: &Path) -> Option<Files> {
@@ -310,7 +329,9 @@ pub async fn sensevoice_install(app: AppHandle, state: St<'_>) -> AppResult<Sens
         let tmp = d.join("runtime.tar.bz2.part");
         base += fetch(&app, &state, RUNTIME_URL, &tmp, base, total_all).await.map_err(|e| e.context("下载运行库失败："))?;
         let (t2, dest) = (tmp.clone(), runtime_dir(&data));
-        let r = tokio::task::spawn_blocking(move || untar_bz2_flat(&t2, &dest, &[bin_name()], true)).await.map_err(|e| AppError::msg(e.to_string()))?;
+        let r = tokio::task::spawn_blocking(move || untar_bz2_flat(&t2, &dest, &[bin_name(), offline_bin_name()], true))
+            .await
+            .map_err(|e| AppError::msg(e.to_string()))?;
         let _ = std::fs::remove_file(&tmp);
         if !r?.iter().any(|n| n.eq_ignore_ascii_case(bin_name())) {
             return Err(AppError::msg("压缩包里没有 sherpa-onnx-vad-with-offline-asr。可能官方改了打包方式，请手动安装后点“重新检测”。"));

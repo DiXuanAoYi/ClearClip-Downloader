@@ -1,8 +1,8 @@
 //! 系统声音实时字幕：抓取电脑正在播放的声音（WASAPI 环回），按说话停顿切成一句一句，
 //! 识别（本机 SenseVoice 或云端）、翻译，放进悬浮字幕条。只支持 Windows。
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::error::{AppError, AppResult};
 
@@ -67,7 +67,7 @@ fn rms(f: &[f32]) -> f32 {
     (f.iter().map(|x| x * x).sum::<f32>() / f.len() as f32).sqrt()
 }
 
-/// 按能量切句：说话够久才算一句，安静够久就收尾，太长强行切开。
+/// 按能量切句：说话够久才算一句，安静够久就收尾，长句遇短停顿优先软切，太长强行切开。
 pub struct Segmenter {
     buf: Vec<f32>,
     pre: std::collections::VecDeque<Vec<f32>>,
@@ -76,8 +76,11 @@ pub struct Segmenter {
     quiet: usize,
     speech: usize,
     noise: f32,
+    min_speaking_e: f32,
     pub min_speech: usize,
     pub end_quiet: usize,
+    pub soft_frames: usize,
+    pub soft_quiet: usize,
     pub max_frames: usize,
 }
 
@@ -91,16 +94,19 @@ impl Default for Segmenter {
             quiet: 0,
             speech: 0,
             noise: 0.004,
-            min_speech: 20,
-            end_quiet: 30,
-            max_frames: 600,
+            min_speaking_e: f32::MAX,
+            min_speech: 15,
+            end_quiet: 18,
+            soft_frames: 180,
+            soft_quiet: 6,
+            max_frames: 350,
         }
     }
 }
 
 impl Segmenter {
     fn threshold(&self) -> f32 {
-        (self.noise * 3.0).max(0.012)
+        (self.noise * 2.8).max(0.012)
     }
 
     /// 正在说的这一句到目前为止的声音（还没说完）；说话时间太短时返回 None。实时听写用它给出“边说边出字”的临时结果。
@@ -115,6 +121,7 @@ impl Segmenter {
         self.speaking = false;
         self.quiet = 0;
         self.speech = 0;
+        self.min_speaking_e = f32::MAX;
         out
     }
 
@@ -126,12 +133,16 @@ impl Segmenter {
             let frame: Vec<f32> = self.buf.drain(..FRAME).collect();
             let e = rms(&frame);
             let loud = e > self.threshold();
-            if !loud && !self.speaking {
-                // 只在安静时慢慢跟踪底噪
-                self.noise = self.noise * 0.98 + e * 0.02;
+            if !loud {
+                // 安静或句间低谷时平滑跟踪底噪，兼顾背景音乐变化
+                let alpha = if self.speaking { 0.015 } else { 0.02 };
+                self.noise = (self.noise * (1.0 - alpha) + e * alpha).clamp(0.002, 0.06);
             }
             if self.speaking {
                 self.cur.extend_from_slice(&frame);
+                if e < self.min_speaking_e {
+                    self.min_speaking_e = e;
+                }
                 if loud {
                     self.quiet = 0;
                     self.speech += 1;
@@ -139,10 +150,16 @@ impl Segmenter {
                     self.quiet += 1;
                 }
                 let frames = self.cur.len() / FRAME;
-                if self.quiet >= self.end_quiet || frames >= self.max_frames {
+                let soft_cut = frames >= self.soft_frames && self.quiet >= self.soft_quiet;
+                let hard_cut = frames >= self.max_frames;
+                if self.quiet >= self.end_quiet || soft_cut || hard_cut {
+                    if hard_cut && self.min_speaking_e.is_finite() {
+                        // 持续 BGM 导致强切时，向本段最低能量轻度收敛底噪
+                        self.noise = (self.noise * 0.9 + self.min_speaking_e * 0.1).clamp(0.002, 0.06);
+                    }
                     if self.speech >= self.min_speech {
                         // 去掉尾部多余的安静，留一点余量
-                        let keep = self.cur.len().saturating_sub(self.quiet.saturating_sub(6) * FRAME);
+                        let keep = self.cur.len().saturating_sub(self.quiet.saturating_sub(5) * FRAME);
                         self.cur.truncate(keep.max(FRAME));
                         out.push(std::mem::take(&mut self.cur));
                     } else {
@@ -151,6 +168,7 @@ impl Segmenter {
                     self.speaking = false;
                     self.quiet = 0;
                     self.speech = 0;
+                    self.min_speaking_e = f32::MAX;
                 }
             } else {
                 self.pre.push_back(frame.clone());
@@ -161,6 +179,7 @@ impl Segmenter {
                     self.speaking = true;
                     self.quiet = 0;
                     self.speech = 1;
+                    self.min_speaking_e = e;
                     self.cur = self.pre.drain(..).flatten().collect();
                 }
             }
@@ -217,11 +236,12 @@ pub fn start_audio(app: &tauri::AppHandle, state: &std::sync::Arc<crate::AppStat
     }
     #[cfg(windows)]
     {
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         *STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
         RUNNING.store(true, Ordering::Relaxed);
         crate::livevoice::clear();
-        crate::livetr::emit_state(app, "语音翻译已开始");
+        crate::livevoice::emit_updated(app);
+        crate::livetr::emit_state(app, if live.audio_translate { "语音翻译已开始" } else { "语音识别已开始" });
         let app2 = app.clone();
         std::thread::spawn(move || {
             // 字幕悬浮条必须在后台线程创建，避免 Tauri v2 Windows 主线程 WebView2 建窗死锁
@@ -256,56 +276,61 @@ fn text_of(cues: &[crate::subtitle::Cue]) -> String {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-async fn recognize(
-    st: &std::sync::Arc<crate::AppState>,
-    wav: &std::path::Path,
+async fn recognize_samples(
+    st: &Arc<crate::AppState>,
+    samples: &[f32],
+    tag: &str,
     lang: &str,
     engine: &str,
-    stop: &std::sync::Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
 ) -> AppResult<String> {
-    // 专用云端语音引擎：说完一句发往云端快速出字
+    let bytes = wav_bytes(samples);
+    // 专用云端语音引擎：直接内存发往云端（复用连接池，零磁盘 IO）
     if matches!(engine, "volc" | "xfyun" | "aliyun" | "tencent" | "openai" | "groq" | "siliconflow") {
-        return recognize_cloud(st, wav, lang, engine).await;
+        return recognize_cloud(st, &bytes, lang, engine).await;
     }
-    let cloud = engine == "cloud";
-    if !cloud {
+    let wav = st.data_dir.join(format!("live_audio_{tag}.wav"));
+    std::fs::write(&wav, &bytes)?;
+    let res = if engine != "cloud" {
         let pref = st.settings_raw().ai.stt_local_model;
         let data = crate::ml::DATA_DIR.get().ok_or_else(|| AppError::invalid("本机语音识别还没装好。"))?;
         let model_id = crate::ml::asr_models::find_ready_model(data, &pref).ok_or_else(|| AppError::invalid("本机语音识别还没装好。"))?;
         let stop2 = stop.clone();
-        let cues = crate::ml::asr_models::recognize_sherpa(data, model_id, wav, lang, move || stop2.load(Ordering::Relaxed)).await?;
-        return Ok(text_of(&cues));
-    }
-    let settings = st.settings_raw();
-    let (ep, model) = match crate::ai::stt_pool_endpoint(st, &settings) {
-        Some(ep) => (ep, settings.ai.stt_model.clone()),
-        None => {
-            if settings.ai.stt_model.is_empty() {
-                return Err(AppError::invalid("请先在“设置 → AI”里填写语音转文字的模型名称。"));
+        crate::ml::asr_models::recognize_sherpa_utterance(data, model_id, &wav, lang, move || stop2.load(Ordering::Relaxed)).await
+    } else {
+        let settings = st.settings_raw();
+        let (ep, model) = match crate::ai::stt_pool_endpoint(st, &settings) {
+            Some(ep) => (ep, settings.ai.stt_model.clone()),
+            None => {
+                if settings.ai.stt_model.is_empty() {
+                    let _ = std::fs::remove_file(&wav);
+                    return Err(AppError::invalid("请先在“设置 → AI”里填写语音转文字的模型名称。"));
+                }
+                (crate::ai::stt_endpoint(st, &settings)?, settings.ai.stt_model.clone())
             }
-            (crate::ai::stt_endpoint(st, &settings)?, settings.ai.stt_model.clone())
-        }
+        };
+        crate::ai::transcribe_rotating(&ep, &model, lang, &wav).await.map(|srt| text_of(&crate::subtitle::parse_srt(&srt)))
     };
-    let srt = crate::ai::transcribe_rotating(&ep, &model, lang, wav).await?;
-    Ok(text_of(&crate::subtitle::parse_srt(&srt)))
+    let _ = std::fs::remove_file(&wav);
+    res
 }
 
-/// 专用云端语音引擎识别单句 WAV。
-async fn recognize_cloud(st: &std::sync::Arc<crate::AppState>, wav: &std::path::Path, lang: &str, engine: &str) -> AppResult<String> {
+/// 专用云端语音引擎识别单句 WAV（内存直传，复用 `st.net` 缓存的 keep-alive 客户端）。
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn recognize_cloud(st: &Arc<crate::AppState>, bytes: &[u8], lang: &str, engine: &str) -> AppResult<String> {
     let settings = st.settings_raw();
-    let bytes = std::fs::read(wav)?;
     match engine {
         "volc" => {
             let key = st.vault.get(crate::stt_cloud::KEY_VOLC).ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写豆包语音的密钥。"))?;
             let client = st.net.clients_for(&settings.network, crate::stt_cloud::VOLC_URL)?.download;
-            let cues = crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, &bytes, 10_000, settings.ai.stt_cloud_smooth).await?;
+            let cues = crate::stt_cloud::volc_recognize(&client, &settings.ai.stt_volc_app_id, &key, bytes, 10_000, settings.ai.stt_cloud_smooth).await?;
             Ok(text_of(&cues))
         }
         "aliyun" => {
             let key =
                 st.vault.get(crate::stt_cloud::KEY_ALIYUN).ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写阿里云百炼的 API Key。"))?;
             let client = st.net.clients_for(&settings.network, crate::stt_cloud::ALIYUN_ASR_URL)?.download;
-            let cues = crate::stt_cloud::aliyun_recognize(&client, &key, &settings.ai.stt_aliyun_model, &bytes, 10_000, lang).await?;
+            let cues = crate::stt_cloud::aliyun_recognize(&client, &key, &settings.ai.stt_aliyun_model, bytes, 10_000, lang).await?;
             Ok(text_of(&cues))
         }
         "tencent" => {
@@ -315,7 +340,7 @@ async fn recognize_cloud(st: &std::sync::Arc<crate::AppState>, wav: &std::path::
                 .ok_or_else(|| AppError::invalid("请先在“设置 → AI → 语音转文字”里填写腾讯云的 SecretId:SecretKey。"))?;
             let client = st.net.clients_for(&settings.network, crate::stt_cloud::TENCENT_ASR_URL)?.download;
             let cues =
-                crate::stt_cloud::tencent_recognize(&client, &key, &settings.ai.stt_tencent_region, &settings.ai.stt_tencent_engine, &bytes, 10_000).await?;
+                crate::stt_cloud::tencent_recognize(&client, &key, &settings.ai.stt_tencent_region, &settings.ai.stt_tencent_engine, bytes, 10_000).await?;
             Ok(text_of(&cues))
         }
         "openai" | "groq" | "siliconflow" => {
@@ -326,7 +351,7 @@ async fn recognize_cloud(st: &std::sync::Arc<crate::AppState>, wav: &std::path::
             };
             let key = st.vault.get(key_name).ok_or_else(|| AppError::invalid(format!("请先在“设置 → AI → 语音转文字”里填写{vendor}的 API Key。")))?;
             let client = st.net.clients_for(&settings.network, url)?.download;
-            let cues = crate::stt_cloud::openai_compat_recognize(&client, url, &key, model, lang, &bytes, 10_000, vendor).await?;
+            let cues = crate::stt_cloud::openai_compat_recognize(&client, url, &key, model, lang, bytes, 10_000, vendor).await?;
             Ok(text_of(&cues))
         }
         _ => {
@@ -346,13 +371,66 @@ fn emit_sub(app: &tauri::AppHandle, p: crate::livetr::SubPayload) {
     let _ = app.emit_to(crate::livetr::SUBBAR, crate::livetr::EVT_SUB, p);
 }
 
-/// 听 + 翻译的主循环（和平台无关）：从 `rx` 取 16 kHz 单声道的声音块，分句、识别、翻译、放进字幕条、记进本次会话。
-/// 采集在各平台的 `win` 里做，把声音块送进 `rx`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn autosave_session(st: &crate::AppState, save_dir: &str, bilingual: bool) {
+    let settings = st.settings_raw();
+    let dir = if save_dir.trim().is_empty() {
+        settings.download_root().join("语音字幕")
+    } else {
+        std::path::PathBuf::from(save_dir.trim())
+    };
+    let pre = crate::subclean::Opts {
+        hearing: settings.ai.sub_clean_hearing,
+        filler: crate::subclean::parse_level(&settings.ai.sub_clean_filler),
+    };
+    let _ = crate::livevoice::autosave(&dir, if settings.ai.sub_clean_output { Some(&pre) } else { None }, bilingual);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct FinalJob {
+    seq: u64,
+    samples: Vec<f32>,
+    end_ms: u64,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct DraftJob {
+    seq: u64,
+    after_final_seq: u64,
+    samples: Vec<f32>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Default)]
+struct AsrQueue {
+    finals: std::collections::VecDeque<FinalJob>,
+    draft: Option<DraftJob>,
+    closed: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+struct TranslateJob {
+    seq: u64,
+    entry_id: u64,
+    text: String,
+    lang: String,
+    font: u8,
+    bilingual: bool,
+    context_n: usize,
+    autosave: bool,
+    save_dir: String,
+    history: bool,
+}
+
+/// 听 + 识别 +（可选）异步翻译的主循环（和平台无关）：
+/// - 本线程只负责音频收包 + VAD 分句，绝不阻塞在 ASR 或翻译上；
+/// - ASR 专用工作线程按优先级处理定稿与最新草稿（自动跳过过期草稿）；
+/// - 开启“同时翻译”时，先立刻展示原文，再交给独立翻译线程异步回填译文。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn run_loop(
     app: &tauri::AppHandle,
-    st: &std::sync::Arc<crate::AppState>,
-    stop: &std::sync::Arc<AtomicBool>,
+    st: &Arc<crate::AppState>,
+    stop: &Arc<AtomicBool>,
     rx: &std::sync::mpsc::Receiver<Vec<f32>>,
 ) -> AppResult<()> {
     use crate::livetr::SubPayload;
@@ -364,8 +442,214 @@ fn run_loop(
     let mut seg = Segmenter::default();
     let mut gate = DraftGate::default();
     let mut silence = SilenceWatch::default();
-    let mut shown_at: Option<Instant> = None;
-    let mut n = 0u32;
+
+    let queue = Arc::new((Mutex::new(AsrQueue::default()), Condvar::new()));
+    let shown_at = Arc::new(Mutex::new(None::<Instant>));
+    let latest_final_seq = Arc::new(AtomicU64::new(0));
+    let draft_cost_ms = Arc::new(AtomicU64::new(0));
+    let (tx_tr, rx_tr) = std::sync::mpsc::sync_channel::<TranslateJob>(8);
+
+    // 阶段 3：异步翻译线程（仅在 audio_translate 开启时接收任务，永不阻塞音频采集与 ASR）
+    let tr_handle = {
+        let app = app.clone();
+        let st = st.clone();
+        let stop = stop.clone();
+        let shown_at = shown_at.clone();
+        let latest_final_seq = latest_final_seq.clone();
+        std::thread::spawn(move || {
+            while let Ok(job) = rx_tr.recv() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ctx = crate::livevoice::context(job.context_n);
+                let tr = crate::livetx::translate_with(&app, std::slice::from_ref(&job.text), &job.lang, "", "", &stop, &ctx)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if !tr.is_empty() {
+                    crate::livevoice::update_translation(job.entry_id, &tr);
+                    crate::livevoice::emit_updated(&app);
+                    if job.seq >= latest_final_seq.load(Ordering::Relaxed) {
+                        emit_sub(
+                            &app,
+                            SubPayload {
+                                seq: job.seq,
+                                text: tr.clone(),
+                                orig: job.text.clone(),
+                                bilingual: job.bilingual,
+                                font: job.font,
+                                source: "audio".into(),
+                                draft: false,
+                            },
+                        );
+                        *shown_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    }
+                    if job.autosave {
+                        autosave_session(&st, &job.save_dir, job.bilingual);
+                    }
+                    if job.history {
+                        crate::livetx::history_push(
+                            &st.data_dir,
+                            &crate::livetx::Entry { at: crate::db::now(), mode: "audio".into(), exe: String::new(), src: job.text, text: tr },
+                        );
+                    }
+                } else {
+                    // 翻译失败或返回空时，保留已展示和已入库的原文，不丢内容
+                    if job.autosave {
+                        autosave_session(&st, &job.save_dir, false);
+                    }
+                    if job.history {
+                        crate::livetx::history_push(
+                            &st.data_dir,
+                            &crate::livetx::Entry { at: crate::db::now(), mode: "audio".into(), exe: String::new(), src: job.text.clone(), text: job.text },
+                        );
+                    }
+                }
+            }
+        })
+    };
+
+    // 阶段 2：ASR 识别线程（定稿优先于草稿，识别完成立刻直出或推送异步翻译）
+    let asr_handle = {
+        let app = app.clone();
+        let st = st.clone();
+        let stop = stop.clone();
+        let queue = queue.clone();
+        let shown_at = shown_at.clone();
+        let latest_final_seq = latest_final_seq.clone();
+        let draft_cost_ms = draft_cost_ms.clone();
+        std::thread::spawn(move || {
+            let tx_tr = tx_tr;
+            loop {
+                let (final_job, draft_job) = {
+                    let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while q.finals.is_empty() && q.draft.is_none() && !q.closed && !stop.load(Ordering::Relaxed) {
+                        q = queue.1.wait(q).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if stop.load(Ordering::Relaxed) || (q.closed && q.finals.is_empty()) {
+                        break;
+                    }
+                    if let Some(f) = q.finals.pop_front() {
+                        (Some(f), None)
+                    } else {
+                        (None, q.draft.take())
+                    }
+                };
+                if let Some(job) = final_job {
+                    let live = st.settings_raw().live;
+                    let heard = tauri::async_runtime::block_on(recognize_samples(
+                        &st,
+                        &job.samples,
+                        &format!("f{}", job.seq % 4),
+                        &live.audio_lang,
+                        &live.audio_stt,
+                        &stop,
+                    ));
+                    let text = match heard {
+                        Ok(t) => clean(&t),
+                        Err(e) => {
+                            if !stop.load(Ordering::Relaxed) {
+                                crate::livetr::emit_state(&app, &format!("识别失败：{}", e.message));
+                            }
+                            continue;
+                        }
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
+                    latest_final_seq.store(job.seq, Ordering::Relaxed);
+                    let start_ms = job.end_ms.saturating_sub((job.samples.len() as u64 * 1000) / u64::from(RATE));
+                    let entry_id = crate::livevoice::push(start_ms, job.end_ms, &text, "");
+                    crate::livevoice::emit_updated(&app);
+
+                    if !live.audio_translate {
+                        // 默认模式：不翻译，直接输出识别原文
+                        emit_sub(
+                            &app,
+                            SubPayload {
+                                seq: job.seq,
+                                text: text.clone(),
+                                orig: String::new(),
+                                bilingual: false,
+                                font: live.sub_font,
+                                source: "audio".into(),
+                                draft: false,
+                            },
+                        );
+                        *shown_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                        if live.audio_autosave {
+                            autosave_session(&st, &live.audio_save_dir, false);
+                        }
+                        if live.history {
+                            crate::livetx::history_push(
+                                &st.data_dir,
+                                &crate::livetx::Entry { at: crate::db::now(), mode: "audio".into(), exe: String::new(), src: text.clone(), text },
+                            );
+                        }
+                    } else {
+                        // 翻译模式：立刻展示原文，再异步翻译回填
+                        emit_sub(
+                            &app,
+                            SubPayload {
+                                seq: job.seq,
+                                text: String::new(),
+                                orig: text.clone(),
+                                bilingual: true,
+                                font: live.sub_font,
+                                source: "audio".into(),
+                                draft: false,
+                            },
+                        );
+                        *shown_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                        let ai_target = st.settings_raw().ai.target_lang.clone();
+                        let lang = crate::livetx::target_lang(&live, &ai_target);
+                        let _ = tx_tr.try_send(TranslateJob {
+                            seq: job.seq,
+                            entry_id,
+                            text,
+                            lang,
+                            font: live.sub_font,
+                            bilingual: live.audio_bilingual,
+                            context_n: usize::from(live.audio_context),
+                            autosave: live.audio_autosave,
+                            save_dir: live.audio_save_dir.clone(),
+                            history: live.history,
+                        });
+                    }
+                } else if let Some(draft) = draft_job {
+                    let live = st.settings_raw().live;
+                    let began = Instant::now();
+                    let heard = tauri::async_runtime::block_on(recognize_samples(&st, &draft.samples, "draft", &live.audio_lang, "local", &stop));
+                    draft_cost_ms.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    if let Ok(t) = heard {
+                        let t = clean(&t);
+                        let still_fresh = latest_final_seq.load(Ordering::Relaxed) <= draft.after_final_seq
+                            && queue.0.lock().unwrap_or_else(|e| e.into_inner()).finals.is_empty();
+                        if !t.is_empty() && still_fresh {
+                            emit_sub(
+                                &app,
+                                SubPayload {
+                                    seq: draft.seq,
+                                    text: String::new(),
+                                    orig: t,
+                                    bilingual: true,
+                                    font: live.sub_font,
+                                    source: "audio".into(),
+                                    draft: true,
+                                },
+                            );
+                            *shown_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                        }
+                    }
+                }
+            }
+            drop(tx_tr);
+        })
+    };
+
+    // 阶段 1：非阻塞采集 + VAD 分句主循环
+    let mut seq = 0u64;
     let mut handle = |chunk: Vec<f32>, seg: &mut Segmenter| -> Vec<Vec<f32>> {
         let ms = (chunk.len() as u64 * 1000) / u64::from(RATE);
         let live = st.settings_raw().live;
@@ -381,11 +665,11 @@ fn run_loop(
         }
         seg.push(&chunk)
     };
+
     while !stop.load(Ordering::Relaxed) {
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv_timeout(Duration::from_millis(120)) {
             Ok(chunk) => {
                 let mut ready = handle(chunk, &mut seg);
-                // 积压太多时丢掉最旧的，保证字幕跟得上
                 while let Ok(c) = rx.try_recv() {
                     ready.extend(handle(c, &mut seg));
                 }
@@ -394,116 +678,50 @@ fn run_loop(
                 }
                 let live = st.settings_raw().live;
                 let cloud = live.audio_stt != "local";
-                // 边说边出字：这一句还没说完，隔一阵先识别已经说出的部分当草稿（只在本机识别时做，云端按次计费）
-                if ready.is_empty() && live.audio_draft && !cloud {
+                let now_ms = t0.elapsed().as_millis() as u64;
+
+                if !ready.is_empty() {
+                    let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                    // 有新定稿句入队时清掉过期草稿
+                    q.draft = None;
+                    for s in ready {
+                        seq += 1;
+                        gate.reset();
+                        q.finals.push_back(FinalJob { seq, samples: s, end_ms: now_ms });
+                        while q.finals.len() > 3 {
+                            q.finals.pop_front();
+                        }
+                    }
+                    drop(q);
+                    queue.1.notify_one();
+                } else if live.audio_draft && !cloud {
                     if let Some(cur) = seg.current() {
+                        gate.cost_ms = draft_cost_ms.load(Ordering::Relaxed);
                         let audio_ms = (cur.len() as u64 * 1000) / u64::from(RATE);
-                        let now_ms = t0.elapsed().as_millis() as u64;
                         if gate.should(now_ms, audio_ms) {
-                            let wav = st.data_dir.join("live_audio_draft.wav");
-                            if std::fs::write(&wav, wav_bytes(cur)).is_ok() {
-                                let began = Instant::now();
-                                let heard = tauri::async_runtime::block_on(recognize(st, &wav, &live.audio_lang, "local", stop));
-                                let _ = std::fs::remove_file(&wav);
-                                gate.cost_ms = began.elapsed().as_millis() as u64;
-                                if let Ok(t) = heard {
-                                    let t = clean(&t);
-                                    if !t.is_empty() {
-                                        emit_sub(
-                                            app,
-                                            SubPayload {
-                                                seq: u64::from(n) + 1,
-                                                text: String::new(),
-                                                orig: t,
-                                                bilingual: true,
-                                                font: live.sub_font,
-                                                source: "audio".into(),
-                                                draft: true,
-                                            },
-                                        );
-                                        shown_at = Some(Instant::now());
-                                    }
-                                }
+                            let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                            // 仅在没有待处理定稿时覆盖最新草稿，自动跳过过期切片
+                            if q.finals.is_empty() {
+                                q.draft = Some(DraftJob { seq: seq + 1, after_final_seq: seq, samples: cur.to_vec() });
+                                drop(q);
+                                queue.1.notify_one();
                             }
                         }
                     }
-                }
-                for s in ready {
-                    n += 1;
-                    gate.reset();
-                    let ai_target = st.settings_raw().ai.target_lang.clone();
-                    let lang = crate::livetx::target_lang(&live, &ai_target);
-                    let wav = st.data_dir.join(format!("live_audio_{}.wav", n % 4));
-                    if std::fs::write(&wav, wav_bytes(&s)).is_err() {
-                        continue;
-                    }
-                    let heard = tauri::async_runtime::block_on(recognize(st, &wav, &live.audio_lang, &live.audio_stt, stop));
-                    let _ = std::fs::remove_file(&wav);
-                    let text = match heard {
-                        Ok(t) => clean(&t),
-                        Err(e) => {
-                            crate::livetr::emit_state(app, &format!("识别失败：{}", e.message));
-                            continue;
-                        }
-                    };
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let ctx = crate::livevoice::context(usize::from(live.audio_context));
-                    let tr = crate::livetx::translate_with(app, std::slice::from_ref(&text), &lang, "", "", stop, &ctx)
-                        .ok()
-                        .and_then(|v| v.into_iter().next())
-                        .unwrap_or_default();
-                    if tr.trim().is_empty() {
-                        continue;
-                    }
-                    let end_ms = t0.elapsed().as_millis() as u64;
-                    let start_ms = end_ms.saturating_sub((s.len() as u64 * 1000) / u64::from(RATE));
-                    crate::livevoice::push(start_ms, end_ms, &text, &tr);
-                    if live.audio_autosave {
-                        let settings = st.settings_raw();
-                        let dir = if live.audio_save_dir.trim().is_empty() {
-                            settings.download_root().join("语音字幕")
-                        } else {
-                            std::path::PathBuf::from(live.audio_save_dir.trim())
-                        };
-                        let pre = crate::subclean::Opts {
-                            hearing: settings.ai.sub_clean_hearing,
-                            filler: crate::subclean::parse_level(&settings.ai.sub_clean_filler),
-                        };
-                        let _ = crate::livevoice::autosave(&dir, if settings.ai.sub_clean_output { Some(&pre) } else { None }, live.audio_bilingual);
-                    }
-                    emit_sub(
-                        app,
-                        SubPayload {
-                            seq: u64::from(n),
-                            text: tr.clone(),
-                            orig: text.clone(),
-                            bilingual: live.audio_bilingual,
-                            font: live.sub_font,
-                            source: "audio".into(),
-                            draft: false,
-                        },
-                    );
-                    if live.history {
-                        crate::livetx::history_push(
-                            &st.data_dir,
-                            &crate::livetx::Entry { at: crate::db::now(), mode: "audio".into(), exe: String::new(), src: text, text: tr },
-                        );
-                    }
-                    shown_at = Some(Instant::now());
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+
         // 一阵没有新句子就把字幕撤掉
-        if shown_at.is_some_and(|t| t.elapsed() > Duration::from_secs(7)) {
-            shown_at = None;
+        let expired = shown_at.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() > Duration::from_secs(7));
+        if expired {
+            *shown_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
             emit_sub(
                 app,
                 SubPayload {
-                    seq: u64::from(n) + 2,
+                    seq: seq + 2,
                     text: String::new(),
                     orig: String::new(),
                     bilingual: false,
@@ -514,6 +732,15 @@ fn run_loop(
             );
         }
     }
+
+    {
+        let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.closed = true;
+        q.draft = None;
+    }
+    queue.1.notify_all();
+    let _ = asr_handle.join();
+    let _ = tr_handle.join();
     Ok(())
 }
 
@@ -522,7 +749,6 @@ mod win {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::sync::mpsc;
-    use std::sync::Arc;
 
     /// 采集：`system` 抓电脑正在播放的声音（输出设备的环回），`mic` 抓默认麦克风；声音块转成 16 kHz 单声道送进主循环。
     pub fn run(app: &tauri::AppHandle, st: &Arc<crate::AppState>, stop: &Arc<AtomicBool>) -> AppResult<()> {
@@ -633,5 +859,17 @@ mod tests {
         assert_eq!(clean(" ， "), "");
         assert_eq!(clean("嗯"), "");
         assert_eq!(clean(" Hello there "), "Hello there");
+    }
+
+    #[test]
+    fn soft_cuts_long_speech_at_brief_pause() {
+        let mut s = Segmenter::default();
+        let mut audio = tone(4.0, 0.3);
+        audio.extend(vec![0.0; (0.16 * RATE as f32) as usize]); // 160ms 短停顿（< end_quiet 但 >= soft_quiet）
+        audio.extend(tone(1.0, 0.3));
+        let out = s.push(&audio);
+        assert_eq!(out.len(), 1, "应在 3.6s 后的短停顿处软切出一句");
+        let secs = out[0].len() as f32 / RATE as f32;
+        assert!((3.5..4.5).contains(&secs), "soft cut len {secs}");
     }
 }

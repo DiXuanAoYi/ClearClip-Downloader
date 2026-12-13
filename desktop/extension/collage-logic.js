@@ -1598,19 +1598,82 @@
     }
   }
 
+  /** 将画布点逆变换到标注的本地坐标系（处理旋转与水平/垂直镜像）。 */
+  function toLocalAnnoPoint(pt, a) {
+    if (!a) return pt
+    const rot = Number(a.rot) || 0
+    if (!rot && !a.flipX && !a.flipY) return pt
+    const b = annotationBounds(a)
+    const cx = b.x + b.w / 2
+    const cy = b.y + b.h / 2
+    let lp = rot ? rotatePointAround(pt, cx, cy, -rot) : { x: pt.x, y: pt.y }
+    if (a.flipX || a.flipY) {
+      lp = {
+        x: a.flipX ? 2 * cx - lp.x : lp.x,
+        y: a.flipY ? 2 * cy - lp.y : lp.y,
+      }
+    }
+    return lp
+  }
+
+  /** 检测画布坐标是否命中钢笔路径的贝塞尔控制杆（优先）或锚点。 */
+  function hitPenHandle(pt, a, tol = 14) {
+    if (!a || a.type !== 'pen' || a.visible === false || !Array.isArray(a.nodes) || !a.nodes.length) return null
+    const lp = toLocalAnnoPoint(pt, a)
+    // 1. 优先检测已展开的 out / in 贝塞尔控制杆，避免被锚点遮挡难以抓取
+    for (let i = 0; i < a.nodes.length; i++) {
+      const n = a.nodes[i]
+      const outX = num(n.outX, n.x)
+      const outY = num(n.outY, n.y)
+      if (Math.hypot(outX - n.x, outY - n.y) > 1.5 && Math.hypot(lp.x - outX, lp.y - outY) <= tol) {
+        return { kind: 'out', idx: i }
+      }
+      const inX = num(n.inX, n.x)
+      const inY = num(n.inY, n.y)
+      if (Math.hypot(inX - n.x, inY - n.y) > 1.5 && Math.hypot(lp.x - inX, lp.y - inY) <= tol) {
+        return { kind: 'in', idx: i }
+      }
+    }
+    // 2. 检测锚点本身
+    for (let i = 0; i < a.nodes.length; i++) {
+      const n = a.nodes[i]
+      if (Math.hypot(lp.x - n.x, lp.y - n.y) <= tol) {
+        return { kind: 'node', idx: i }
+      }
+    }
+    return null
+  }
+
+  /** 检测画布坐标是否命中直线/箭头/双向箭头/括弧/标尺/曲线箭头的起终点手柄，返回 'start' | 'end' | null。 */
+  function hitLineEndpoint(pt, a, tol = 14) {
+    if (!a || a.visible === false) return null
+    if (a.type !== 'line' && a.type !== 'arrow' && a.type !== 'doubleArrow' && a.type !== 'brace' && a.type !== 'measure' && a.type !== 'curveArrow') return null
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.x2) || !Number.isFinite(a.y2)) return null
+    const lp = toLocalAnnoPoint(pt, a)
+    const dStart = Math.hypot(lp.x - a.x, lp.y - a.y)
+    const dEnd = Math.hypot(lp.x - a.x2, lp.y - a.y2)
+    if (dStart <= tol && dEnd <= tol) return dStart <= dEnd ? 'start' : 'end'
+    if (dStart <= tol) return 'start'
+    if (dEnd <= tol) return 'end'
+    return null
+  }
+
   /** 检测画布坐标是否命中曲线箭头的中点控制手柄。 */
   function hitCurveControl(pt, a, tol = 16) {
     if (!a || a.type !== 'curveArrow' || a.visible === false) return false
+    const lp = toLocalAnnoPoint(pt, a)
     const cx = Number.isFinite(a.cx) ? a.cx : (a.x + a.x2) / 2
     const cy = Number.isFinite(a.cy) ? a.cy : (a.y + a.y2) / 2
-    return Math.hypot(pt.x - cx, pt.y - cy) <= tol
+    return Math.hypot(lp.x - cx, lp.y - cy) <= tol
   }
 
-  /** 检测画布坐标是否命中说明气泡的指向锚点。 */
+  /** 检测画布坐标是否命中说明气泡或色卡标签的指向锚点。 */
   function hitCalloutTail(pt, a, tol = 16) {
-    if (!a || a.type !== 'callout' || a.visible === false) return false
+    if (!a || (a.type !== 'callout' && a.type !== 'colorSwatch') || a.visible === false) return false
+    if (a.type === 'colorSwatch' && a.showLeader === false) return false
     if (!Number.isFinite(a.tailX) || !Number.isFinite(a.tailY)) return false
-    return Math.hypot(pt.x - a.tailX, pt.y - a.tailY) <= tol
+    const lp = toLocalAnnoPoint(pt, a)
+    return Math.hypot(lp.x - a.tailX, lp.y - a.tailY) <= tol
   }
 
   /** 检测画布坐标是否命中放大镜的采样焦点圆环。 */
@@ -1970,8 +2033,9 @@
   /** 检测坐标是否命中折线或蓝图连接线的控制顶点，返回顶点索引或 -1。 */
   function hitPolylineVertex(pt, a, tol = 12) {
     if (!a || !Array.isArray(a.points)) return -1
+    const lp = toLocalAnnoPoint(pt, a)
     for (let i = 0; i < a.points.length; i++) {
-      if (Math.hypot(pt.x - a.points[i].x, pt.y - a.points[i].y) <= tol) return i
+      if (Math.hypot(lp.x - a.points[i].x, lp.y - a.points[i].y) <= tol) return i
     }
     return -1
   }
@@ -2514,6 +2578,9 @@
     adjustBubbleTailRoot,
     formatCanvasTimestamp,
     normalizeCompareSplits,
+    toLocalAnnoPoint,
+    hitPenHandle,
+    hitLineEndpoint,
     hitCurveControl,
     hitCalloutTail,
     STYLE_PRESETS,

@@ -147,3 +147,17 @@ test('DeepLX：默认关；POST 目标语言代码；兼容两种返回', async 
   assert.equal(calls[0].body.target_lang, 'ZH')
   assert.equal(calls[0].init.headers.Authorization, 'Bearer k')
 })
+
+test('自定义翻译接口为空时自动复用设置中心统一配置的 vsumAiCfg', async () => {
+  const store = {
+    transCfg: { services: { custom: { enabled: true } } },
+    vsumAiCfg: { url: 'https://api.unified.example/v1', key: 'sk-unified', model: 'gpt-4o-mini' },
+  }
+  const { ctx, calls } = load(store, reply('["统一配置"]'))
+  const r = await vm.runInContext('translateTexts(["Unified"], { target: "zh-CN", engine: "custom" })', ctx)
+  assert.deepEqual(plain(r.texts), ['统一配置'])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'https://api.unified.example/v1/chat/completions')
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-unified')
+  assert.equal(calls[0].body.model, 'gpt-4o-mini')
+})

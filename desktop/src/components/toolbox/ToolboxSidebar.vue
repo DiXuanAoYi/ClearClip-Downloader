@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { GROUPS, TOOLS, byId, matches, type ToolDef } from '../../utils/toolbox'
+import { GROUPS, TOOLS, matches } from '../../utils/toolbox'
 
-const props = defineProps<{ modelValue: string; recent: string[] }>()
+const props = defineProps<{ modelValue: string }>()
 const emit = defineEmits<{ 'update:modelValue': [id: string]; back: [] }>()
 
 const query = ref('')
 const sections = computed(() =>
-  GROUPS.map((g) => ({ ...g, tools: TOOLS.filter((t) => t.group === g.id && matches(t, query.value)) })).filter((g) => g.tools.length),
+  GROUPS.map((g) => ({
+    ...g,
+    tools: TOOLS.filter((t) => t.group === g.id && matches(t, query.value)),
+    active: TOOLS.some((t) => t.group === g.id && t.id === props.modelValue),
+  })).filter((g) => g.tools.length),
 )
-const recentTools = computed<ToolDef[]>(() => (query.value.trim() ? [] : props.recent.map(byId)))
 
 function pickFirst() {
   const first = sections.value[0]?.tools[0]
@@ -28,12 +31,8 @@ function pickFirst() {
         <input v-model="query" aria-label="搜索工具" placeholder="搜索工具…" @keydown.enter="pickFirst" />
       </label>
     </div>
-    <div v-if="recentTools.length" class="sec">
-      <div class="head"><span class="dot muted" />最近用过</div>
-      <button v-for="t in recentTools" :key="'r-' + t.id" type="button" class="item recent" @click="emit('update:modelValue', t.id)">{{ t.name }}</button>
-    </div>
-    <div v-for="g in sections" :key="g.id" class="sec">
-      <div class="head"><span class="dot" :style="{ background: g.color }" />{{ g.name }}</div>
+    <div v-for="g in sections" :key="g.id" class="sec" :class="{ active: g.active }" :style="{ '--cat': g.color }">
+      <div class="head"><span class="dot" />{{ g.name }}</div>
       <button v-for="t in g.tools" :key="t.id" type="button" class="item" :class="{ on: modelValue === t.id }" :aria-current="modelValue === t.id ? 'true' : undefined" @click="emit('update:modelValue', t.id)">
         <span>{{ t.name }}</span>
         <small v-if="t.tag">{{ t.tag }}</small>
@@ -107,23 +106,33 @@ function pickFirst() {
   font-size: 13px;
   color: var(--cc-fg);
 }
+.sec {
+  margin-top: 8px;
+}
 .head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 10px 4px;
-  font-size: 12px;
-  font-weight: 600;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  border-left: 3px solid var(--cat, var(--cc-acc));
+  background: color-mix(in srgb, var(--cat, var(--cc-acc)) 14%, transparent);
+  font-size: 12.5px;
+  font-weight: 700;
   letter-spacing: 0.04em;
-  color: var(--cc-mute);
+  color: color-mix(in srgb, var(--cat, var(--cc-acc)) 78%, var(--cc-fg));
+}
+.sec.active .head {
+  background: color-mix(in srgb, var(--cat, var(--cc-acc)) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cat, var(--cc-acc)) 35%, transparent);
 }
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 3px;
-}
-.dot.muted {
-  background: var(--cc-line);
+  background: var(--cat, var(--cc-acc));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cat, var(--cc-acc)) 55%, transparent);
 }
 .item {
   all: unset;
@@ -149,9 +158,6 @@ function pickFirst() {
   box-shadow: inset 2px 0 0 var(--cc-amber);
   color: var(--cc-amber);
   font-weight: 600;
-}
-.item.recent {
-  color: var(--cc-mute);
 }
 .item small {
   font-size: 11px;

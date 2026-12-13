@@ -68,6 +68,14 @@ export interface TaskSnapshot {
   batchSeq?: number | null
   /** 从列表展开下载的任务：所属列表的名字 */
   listName?: string | null
+  /** 分段下载各分片的实时进度（仅分段 HTTP 下载时有值） */
+  segments?: SegmentProgress[]
+}
+
+export interface SegmentProgress {
+  start: number
+  end: number
+  done: number
 }
 
 export interface HistoryItem {
@@ -2394,6 +2402,8 @@ export interface ScreenSettings {
   ocrPack: string
   audioLang: string
   audioStt: 'local' | 'cloud' | 'volc' | 'xfyun' | 'aliyun' | 'tencent' | 'openai' | 'groq' | 'siliconflow'
+  /** 是否同时将识别出的语音翻译为目标语言（默认 false：直出识别原文） */
+  audioTranslate: boolean
   audioBilingual: boolean
   /** 听什么：电脑正在播放的声音 / 麦克风 */
   audioSource: 'system' | 'mic'

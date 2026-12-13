@@ -10,10 +10,78 @@
   }
 
   let allStore = {}
+  let aiModelsCache = []
+  let pendingGrantOrigin = ''
+
+  const DEFAULT_AI_URLS = {
+    openai: 'https://api.openai.com/v1',
+    openai_responses: 'https://api.openai.com/v1',
+    anthropic: 'https://api.anthropic.com/v1',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  }
 
   const setMsg = (t, cls = '') => {
     $('msg').textContent = t
     $('msg').className = cls
+  }
+
+  function showGrantBanner(origin) {
+    const o = String(origin || '').trim()
+    const box = $('grantBanner')
+    if (!box || !/^https?:\/\/[^/]+\/\*$/.test(o)) return
+    pendingGrantOrigin = o
+    box.classList.remove('hidden')
+    $('grantBannerDesc').textContent = `允许清影扩展直连 ${o.slice(0, -2)}（用于拉取模型列表、流式摘要与 AI 翻译）。`
+  }
+
+  function renderAiModelSelect(models, currentModel) {
+    const row = $('optAiModelSelRow')
+    const sel = $('optAiModelSel')
+    if (!row || !sel) return
+    const list = Array.isArray(models) ? models : []
+    aiModelsCache = list
+    row.classList.toggle('hidden', !list.length)
+    sel.replaceChildren()
+    if (!list.length) return
+    sel.append(new Option(`已拉取 ${list.length} 个模型（点此快捷选择）…`, ''))
+    for (const m of list) sel.append(new Option(m, m))
+    sel.value = list.includes(currentModel) ? currentModel : ''
+  }
+
+  function readAiForm() {
+    return {
+      mode: $('optAiMode').value,
+      protocol: $('optAiProto').value,
+      clientProfile: $('optAiProfile').value,
+      customUa: $('optAiCustomUa').value.trim(),
+      url: $('optAiUrl').value.trim(),
+      key: $('optAiKey').value.trim(),
+      model: $('optAiModel').value.trim(),
+      models: aiModelsCache,
+    }
+  }
+
+  function renderAiAndConn() {
+    $('optPort').value = allStore.port || ''
+    $('optToken').value = allStore.token || ''
+    const v = allStore.vsumAiCfg && typeof allStore.vsumAiCfg === 'object' ? allStore.vsumAiCfg : {}
+    const tc = allStore.transCfg?.services?.custom || {}
+    $('optAiMode').value = ['auto', 'direct', 'desktop'].includes(v.mode) ? v.mode : 'auto'
+    const proto = ['openai', 'openai_responses', 'anthropic', 'gemini'].includes(v.protocol) ? v.protocol : 'openai'
+    $('optAiProto').value = proto
+    const prof = ['clearclip', 'claude_cli', 'codex_cli', 'gemini_cli', 'openai_sdk', 'custom'].includes(v.clientProfile) ? v.clientProfile : 'clearclip'
+    $('optAiProfile').value = prof
+    $('optAiCustomUaRow').classList.toggle('hidden', prof !== 'custom')
+    $('optAiCustomUa').value = v.customUa || ''
+    $('optAiUrl').placeholder = `例如 ${DEFAULT_AI_URLS[proto]}`
+    $('optAiUrl').value = v.url || tc.url || ''
+    $('optAiKey').value = v.key || tc.key || ''
+    $('optAiModel').value = v.model || tc.model || ''
+    renderAiModelSelect(v.models || [], $('optAiModel').value)
+    checkConnection().then((r) => {
+      $('optConnStatus').textContent = r.message
+      $('optConnStatus').className = r.ok ? 'ok' : 'mute'
+    }).catch(() => {})
   }
 
   function renderFeatures() {
@@ -147,18 +215,138 @@
   async function loadAll() {
     allStore = await api.storage.local.get(null)
     $('optCapEdit').checked = allStore.capturePostAction === 'edit'
+    renderAiAndConn()
     renderFeatures()
     renderSites()
     renderStorage()
   }
 
+  function activateSection(secName, smooth = true) {
+    const btn = document.querySelector(`#optNav button[data-sec="${secName}"]`)
+    if (!btn) return
+    document.querySelectorAll('#optNav button').forEach((b) => b.classList.toggle('on', b === btn))
+    const sec = document.querySelector(`[data-section="${secName}"]`)
+    sec?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
+  }
+
   // Nav switching
   for (const btn of document.querySelectorAll('#optNav button')) {
-    btn.onclick = () => {
-      document.querySelectorAll('#optNav button').forEach((b) => b.classList.toggle('on', b === btn))
-      const sec = document.querySelector(`[data-section="${btn.dataset.sec}"]`)
-      sec?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    btn.onclick = () => activateSection(btn.dataset.sec, true)
+  }
+
+  $('optSaveConn').onclick = async () => {
+    const port = Number($('optPort').value) || null
+    const token = $('optToken').value.trim()
+    await api.storage.local.set({ port, token })
+    allStore.port = port
+    allStore.token = token
+    const r = await checkConnection()
+    $('optConnStatus').textContent = r.message
+    $('optConnStatus').className = r.ok ? 'ok' : 'err'
+    setMsg(r.ok ? `桌面端连接成功：${r.message}` : `已保存，但${r.message}`, r.ok ? 'ok' : 'err')
+  }
+
+  $('optAiProto').onchange = () => {
+    const p = $('optAiProto').value
+    const cur = $('optAiUrl').value.trim()
+    $('optAiUrl').placeholder = `例如 ${DEFAULT_AI_URLS[p]}`
+    if (!cur || Object.values(DEFAULT_AI_URLS).includes(cur)) $('optAiUrl').value = DEFAULT_AI_URLS[p]
+  }
+
+  $('optAiProfile').onchange = () => {
+    $('optAiCustomUaRow').classList.toggle('hidden', $('optAiProfile').value !== 'custom')
+  }
+
+  $('optAiModelSel').onchange = () => {
+    if ($('optAiModelSel').value) $('optAiModel').value = $('optAiModelSel').value
+  }
+
+  $('optAiFetchModels').onclick = async () => {
+    const form = readAiForm()
+    $('optAiStatus').textContent = '正在拉取模型列表…'
+    $('optAiStatus').className = 'mute'
+    const r = await api.runtime.sendMessage({
+      type: 'cc-ai-models',
+      protocol: form.protocol,
+      url: form.url,
+      key: form.key,
+      clientProfile: form.clientProfile,
+      customUa: form.customUa,
+    }).catch((e) => ({ ok: false, error: e?.message }))
+    if (!r?.ok) {
+      if (r?.code === 'no_host_perm' && r.origin) showGrantBanner(r.origin)
+      $('optAiStatus').textContent = r?.error || '拉取模型失败'
+      $('optAiStatus').className = 'err'
+      return setMsg(r?.error || '拉取模型失败', 'err')
     }
+    const list = Array.isArray(r.models) ? r.models : []
+    const nextModel = form.model || list[0] || ''
+    $('optAiModel').value = nextModel
+    renderAiModelSelect(list, nextModel)
+    const saved = { ...form, model: nextModel, models: list }
+    await api.storage.local.set({ vsumAiCfg: saved })
+    allStore.vsumAiCfg = saved
+    $('optAiStatus').textContent = `已拉取 ${list.length} 个模型`
+    $('optAiStatus').className = 'ok'
+    setMsg(`已拉取 ${list.length} 个模型${nextModel ? `，当前选中 ${nextModel}` : ''}`, 'ok')
+  }
+
+  $('optAiTest').onclick = async () => {
+    const form = readAiForm()
+    $('optAiStatus').textContent = '正在测试连接…'
+    $('optAiStatus').className = 'mute'
+    const r = await api.runtime.sendMessage({
+      type: 'cc-ai-test',
+      protocol: form.protocol,
+      url: form.url,
+      key: form.key,
+      model: form.model,
+      clientProfile: form.clientProfile,
+      customUa: form.customUa,
+    }).catch((e) => ({ ok: false, error: e?.message }))
+    if (!r?.ok) {
+      if (r?.code === 'no_host_perm' && r.origin) showGrantBanner(r.origin)
+      $('optAiStatus').textContent = r?.error || '测试连接失败'
+      $('optAiStatus').className = 'err'
+      return setMsg(r?.error || '测试连接失败', 'err')
+    }
+    $('optAiStatus').textContent = `连接成功（${r.ms}ms）：${r.reply}`
+    $('optAiStatus').className = 'ok'
+    setMsg(`AI 接口连接成功（${r.ms}ms）`, 'ok')
+  }
+
+  $('optAiSave').onclick = async () => {
+    const saved = readAiForm()
+    await api.storage.local.set({ vsumAiCfg: saved })
+    allStore.vsumAiCfg = saved
+    $('optAiStatus').textContent = '已保存'
+    $('optAiStatus').className = 'ok'
+    setMsg('AI 引擎配置已保存（视频摘要、网页翻译与标签智能分类通用）', 'ok')
+  }
+
+  // 拼图工作台 & 标签收纳工作台：插在当前标签页的下一个位置
+  async function openAdjacentPage(relUrl) {
+    const cur = await api.tabs?.getCurrent?.().catch(() => null)
+    const tab = cur || (await api.tabs?.query?.({ active: true, currentWindow: true }).catch(() => []))[0]
+    const opts = { url: api.runtime.getURL(relUrl) }
+    if (tab && typeof tab.index === 'number') {
+      opts.index = tab.index + 1
+      if (tab.windowId != null) opts.windowId = tab.windowId
+    }
+    return api.tabs.create(opts)
+  }
+  for (const a of document.querySelectorAll('a[href="overview.html?collage=1"]')) {
+    a.addEventListener('click', (e) => {
+      e.preventDefault()
+      void openAdjacentPage('overview.html?collage=1')
+    })
+  }
+  for (const a of document.querySelectorAll('a[href="tabs.html"]')) {
+    a.addEventListener('click', async (e) => {
+      e.preventDefault()
+      const r = await api.runtime.sendMessage({ type: 'cc-tabstash', op: 'open-page' }).catch(() => null)
+      if (!r?.ok) await openAdjacentPage('tabs.html')
+    })
   }
 
   $('optSearch').oninput = () => {
@@ -223,14 +411,13 @@
     const params = new URLSearchParams(location.search)
     const origin = (params.get('grantOrigin') || '').trim()
     const box = $('grantBanner')
-    if (!origin || !box || !/^https?:\/\/[^/]+\/\*$/.test(origin)) return
-    box.classList.remove('hidden')
-    $('grantBannerDesc').textContent = `允许清影扩展直连 ${origin.slice(0, -2)}（用于拉取模型列表与流式摘要，授权后即可关闭本页返回视频面板重试）。`
+    if (origin) showGrantBanner(origin)
     $('grantOriginBtn').onclick = async () => {
+      if (!pendingGrantOrigin) return
       try {
-        const ok = await api.permissions.request({ origins: [origin] })
+        const ok = await api.permissions.request({ origins: [pendingGrantOrigin] })
         if (ok) {
-          setMsg(`已成功授权访问 ${origin.slice(0, -2)}，请返回视频摘要面板点击「拉取模型列表」`, 'ok')
+          setMsg(`已成功授权访问 ${pendingGrantOrigin.slice(0, -2)}，现在可点击「拉取模型列表」或「测试连接」`, 'ok')
           box.classList.add('hidden')
         } else {
           setMsg('未获得授权，可重新点击按钮或在弹窗里允许权限', 'err')
@@ -253,5 +440,12 @@
   }
 
   initGrantBanner()
-  void loadAll()
+  void loadAll().then(() => {
+    const h = location.hash.replace(/^#/, '')
+    if (h) activateSection(h, false)
+  })
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.replace(/^#/, '')
+    if (h) activateSection(h, true)
+  })
 })()

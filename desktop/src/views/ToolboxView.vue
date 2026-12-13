@@ -2,7 +2,7 @@
 import { computed, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import PageHead from '../components/ui/PageHead.vue'
 import { useAppStore } from '../stores/app'
-import { ACCEPTS, PREVIEW_KEY, QUICK_CARDS, QUICK_TOOLS, byId, idFor, loadRecent, pickKinds, pushRecent, type PreviewSpec } from '../utils/toolbox'
+import { ACCEPTS, PREVIEW_KEY, QUICK_CARDS, QUICK_TOOLS, byId, idFor, pickKinds, type PreviewSpec } from '../utils/toolbox'
 import ToolboxSidebar from '../components/toolbox/ToolboxSidebar.vue'
 import FileBasket from '../components/toolbox/FileBasket.vue'
 import ToolPreview from '../components/toolbox/ToolPreview.vue'
@@ -17,7 +17,6 @@ import JobList from '../components/toolbox/JobList.vue'
 
 const app = useAppStore()
 const cur = ref('compress')
-const recent = ref(loadRecent())
 const videoTool = ref<string | undefined>()
 const hint = ref<string | undefined>()
 const lut = ref<string | undefined>()
@@ -37,9 +36,8 @@ const accepts = computed(() => ACCEPTS[cur.value] ?? [])
 const basket = computed(() => app.toolFiles)
 const usable = computed(() => pickKinds(basket.value, accepts.value).length)
 
-function select(id: string, track = true) {
+function select(id: string) {
   cur.value = id
-  if (track) recent.value = pushRecent(id)
   const d = byId(id)
   if (d.tab === 'video') {
     if (id === 'quick') videoTool.value = videoTool.value && QUICK_TOOLS.includes(videoTool.value) ? videoTool.value : 'trim'
@@ -63,7 +61,7 @@ function consume() {
 }
 onMounted(() => {
   if (app.toolboxRequest) consume()
-  else select(cur.value, false)
+  else select(cur.value)
 })
 watch(() => app.toolboxRequest, consume)
 
@@ -88,7 +86,7 @@ const singleFile = computed(() => ['tags', 'subtitle', 'lut'].includes(cur.value
 
 <template>
   <div class="tb">
-    <ToolboxSidebar :model-value="cur" :recent="recent" @update:model-value="select" @back="back" />
+    <ToolboxSidebar :model-value="cur" @update:model-value="select" @back="back" />
     <div class="content" :class="{ wide: cur === 'edit' }">
       <PageHead title="工具箱">
         <p class="mute note dgrow one">所有处理都在本机完成，会生成新文件并登记到媒体库，不会修改原文件。需要 ffmpeg（在“设置 → 组件”里安装）。</p>

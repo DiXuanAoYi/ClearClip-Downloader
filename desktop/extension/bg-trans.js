@@ -111,10 +111,24 @@ async function trCustomBatch(s, target, items, context) {
   return reply
 }
 
+/** 读取自定义翻译接口配置：优先 transCfg.services.custom，未填时自动复用设置中心统一配置的 vsumAiCfg。 */
+async function resolveCustomTransCfg(cfg) {
+  const s = cfg?.services?.custom || {}
+  if (s.url && s.model) return s
+  const { vsumAiCfg } = await api.storage.local.get('vsumAiCfg').catch(() => ({}))
+  const v = vsumAiCfg && typeof vsumAiCfg === 'object' ? vsumAiCfg : {}
+  return {
+    ...s,
+    url: s.url || String(v.url || '').trim(),
+    key: s.key || String(v.key || '').trim(),
+    model: s.model || String(v.model || '').trim(),
+  }
+}
+
 async function trCustom(texts, target, context = '') {
   const cfg = await getTransCfg()
-  const s = cfg.services?.custom || {}
-  if (!ccTrans.customReady(cfg)) throw new Error('自定义接口还没填好：在“设置 → 翻译”里填接口地址和模型名')
+  const s = await resolveCustomTransCfg(cfg)
+  if (!s.url || !s.model) throw new Error('自定义接口还没填好：请在“设置中心 → AI 与连接”里填接口地址和模型名')
   const out = new Array(texts.length)
   const batches = ccTrans.splitBatches(texts)
   let next = 0
@@ -270,7 +284,7 @@ async function translateTexts(texts, { target, engine, page = null, domain = fal
   const dom = engine === 'clearclip' && domain ? await pageDomain(page) : null
   const ctx = [dom ? [dom.domain && `Domain: ${dom.domain}.`, dom.note].filter(Boolean).join(' ') : '', engine === 'clearclip' && extra ? `Additional requirement from the user: ${extra}` : ''].filter(Boolean).join(' ')
   const pv = engine === 'clearclip' ? await promptVersion() : ''
-  const cm = engine === 'custom' ? (await getTransCfg()).services?.custom?.model || '' : ''
+  const cm = engine === 'custom' ? (await resolveCustomTransCfg(await getTransCfg())).model || '' : ''
   const keyEngine = (engine === 'custom' ? `custom:${cm}` : dom?.domain ? `${engine}:${dom.domain.toLowerCase().slice(0, 40)}` : engine) + (pv ? `@${pv}` : '') + ((engine === 'clearclip' || engine === 'custom') && extra ? `#${[...extra].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7).toString(36)}` : '')
   const cache = await trCacheMap()
   const out = texts.map((t) => cache[ccTrans.cacheKey(keyEngine, target, t)]?.[0] ?? null)
@@ -289,7 +303,11 @@ async function translateTexts(texts, { target, engine, page = null, domain = fal
       } catch (e) {
         // 清影没开：用你自己开着的备用服务（DeepLX / 自定义接口）。谷歌不自动顶上，免得网页文字在你不知道时发给谷歌
         const cfg = await getTransCfg()
-        const backup = ccTrans.activeEngines(cfg).find((x) => x === 'deeplx' || x === 'custom')
+        let backup = ccTrans.activeEngines(cfg).find((x) => x === 'deeplx' || x === 'custom')
+        if (!backup && cfg.services?.custom?.enabled) {
+          const custom = await resolveCustomTransCfg(cfg)
+          if (custom.url && custom.model) backup = 'custom'
+        }
         if (e.code !== 'offline' || !backup) throw e
         fallback = backup
         res = backup === 'deeplx' ? await trDeeplx(src, target) : await trCustom(src, target, '')

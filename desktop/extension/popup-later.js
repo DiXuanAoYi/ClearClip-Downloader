@@ -78,7 +78,16 @@ async function renderLater() {
     subEl.textContent = `${items.length} 个标签 · ${latest ? timeAgo(latest) : ''}`
     info.append(nameEl, subEl)
     info.onclick = async () => {
-      await sendTabStash({ op: 'open-page', hash: `cat=${encodeURIComponent(cat.id)}` }).catch(() => api.tabs.create({ url: api.runtime.getURL(`tabs.html#cat=${encodeURIComponent(cat.id)}`) }))
+      const hash = `cat=${encodeURIComponent(cat.id)}`
+      await sendTabStash({ op: 'open-page', hash }).catch(async () => {
+        const tab = await currentTab()
+        const opts = { url: api.runtime.getURL(`tabs.html#${hash}`) }
+        if (tab && typeof tab.index === 'number') {
+          opts.index = tab.index + 1
+          if (tab.windowId != null) opts.windowId = tab.windowId
+        }
+        return api.tabs.create(opts)
+      })
       window.close()
     }
     const openBtn = document.createElement('button')
@@ -187,7 +196,15 @@ $('stashKeepOpen').onchange = async () => {
 
 $('openStashWorkbench').onclick = async (e) => {
   e.preventDefault()
-  await sendTabStash({ op: 'open-page' }).catch(() => api.tabs.create({ url: api.runtime.getURL('tabs.html') }))
+  await sendTabStash({ op: 'open-page' }).catch(async () => {
+    const tab = await currentTab()
+    const opts = { url: api.runtime.getURL('tabs.html') }
+    if (tab && typeof tab.index === 'number') {
+      opts.index = tab.index + 1
+      if (tab.windowId != null) opts.windowId = tab.windowId
+    }
+    return api.tabs.create(opts)
+  })
   window.close()
 }
 

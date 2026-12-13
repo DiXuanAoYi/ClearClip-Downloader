@@ -86,6 +86,7 @@ export const screenApi = {
   onScreenState: (cb: (s: ScreenStatus) => void): Promise<UnlistenFn> => listen<ScreenStatus>('live://state', (e) => cb(e.payload)),
   onScreenBlocks: (cb: (p: ScreenPayload) => void): Promise<UnlistenFn> => listen<ScreenPayload>('live://blocks', (e) => cb(e.payload)),
   onScreenSub: (cb: (p: ScreenSub) => void): Promise<UnlistenFn> => listen<ScreenSub>('live://sub', (e) => cb(e.payload)),
+  onVoiceTranscriptUpdated: (cb: () => void): Promise<UnlistenFn> => listen<null>('voice-transcript-updated', () => cb()),
   onScreenShot: (cb: () => void): Promise<UnlistenFn> => listen<null>('live://shot', () => cb()),
   onScreenHidden: (cb: (h: boolean) => void): Promise<UnlistenFn> => listen<boolean>('live://hidden', (e) => cb(e.payload)),
   onOcrDownload: (cb: (p: { what: string; got: number; total: number }) => void): Promise<UnlistenFn> => listen<{ what: string; got: number; total: number }>('ocr://download', (e) => cb(e.payload)),

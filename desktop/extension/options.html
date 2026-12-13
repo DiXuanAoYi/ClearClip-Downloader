@@ -23,6 +23,12 @@ body { max-width: 1120px; margin: 0 auto; padding: 18px 22px; width: auto; }
 .opt-bar { height: 8px; background: var(--soft); border-radius: 99px; overflow: hidden; margin-top: 4px; }
 .opt-bar > i { display: block; height: 100%; background: var(--acc); }
 .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); margin-right: 4px; }
+.opt-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 14px; }
+.opt-form-grid label { display: block; margin: 0 0 4px; font-size: 12.5px; }
+.opt-form-grid input, .opt-form-grid select { width: 100%; box-sizing: border-box; }
+.opt-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.opt-subhead { margin: 16px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; font-weight: 600; }
+.opt-grant-box { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--acc); border-radius: 10px; background: var(--soft); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -31,22 +37,13 @@ body { max-width: 1120px; margin: 0 auto; padding: 18px 22px; width: auto; }
     <b>清影 ClearClip 扩展设置中心</b>
     <span class="grow"></span>
     <input id="optSearch" type="search" placeholder="搜索设置项或域名…" style="width:240px" />
-    <a id="openPopupSettings" class="lnk" href="popup.html#settings" target="_blank">连接与翻译高级设置 ↗</a>
   </header>
   <div id="msg" style="margin-top:8px"></div>
-  <div id="grantBanner" class="opt-card hidden" style="margin-top:10px;border-color:var(--acc);display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-    <div>
-      <b>一键授权 AI 接口跨域访问</b>
-      <div id="grantBannerDesc" class="mute"></div>
-    </div>
-    <span class="grow"></span>
-    <button id="grantOriginBtn" type="button">授权此接口域名</button>
-    <button id="grantAllBtn" class="sec" type="button">授权访问所有网页</button>
-  </div>
 
   <div class="opt-shell">
     <nav class="opt-nav" id="optNav">
-      <button type="button" data-sec="general" class="on">常规与截图</button>
+      <button type="button" data-sec="ai" class="on">AI 与连接</button>
+      <button type="button" data-sec="general">常规与截图</button>
       <button type="button" data-sec="features">功能总开关</button>
       <button type="button" data-sec="sites">站点规则总表</button>
       <button type="button" data-sec="backup">配置备份与迁移</button>
@@ -55,6 +52,96 @@ body { max-width: 1120px; margin: 0 auto; padding: 18px 22px; width: auto; }
     </nav>
 
     <main id="optMain">
+      <section class="opt-card" data-section="ai">
+        <h2>AI 与桌面端连接</h2>
+        <div class="mute" style="margin-bottom:10px">统一配置清影桌面端连接与浏览器直连 AI 引擎。配置一次后，视频摘要、网页翻译自定义接口与标签智能分类均可共用。</div>
+
+        <div class="opt-form-grid">
+          <div>
+            <label for="optPort">清影桌面端端口</label>
+            <input id="optPort" type="number" placeholder="例如 42031" />
+          </div>
+          <div>
+            <label for="optToken">访问令牌（X-Token）</label>
+            <input id="optToken" type="password" autocomplete="off" placeholder="从清影「设置 → 手机与浏览器扩展」复制" />
+          </div>
+        </div>
+        <div class="opt-actions">
+          <button id="optSaveConn" class="small" type="button">保存并测试连接</button>
+          <span id="optConnStatus" class="mute"></span>
+        </div>
+
+        <div class="opt-subhead">AI 引擎（清影桌面端 / 浏览器直连双引擎）</div>
+        <div class="mute" style="margin-bottom:10px">完整支持 OpenAI Chat / Responses、Anthropic、Gemini 4 种协议与 CLI 请求头伪装（自动剥离 Origin，兼容仅限 CLI 密钥）。</div>
+        <div class="opt-form-grid">
+          <div>
+            <label for="optAiMode">AI 引擎模式</label>
+            <select id="optAiMode">
+              <option value="auto">自动（优先清影桌面端，离线走浏览器直连）</option>
+              <option value="direct">仅浏览器直连（多协议 + CLI 伪装）</option>
+              <option value="desktop">仅清影桌面端</option>
+            </select>
+          </div>
+          <div>
+            <label for="optAiProto">接口协议格式</label>
+            <select id="optAiProto">
+              <option value="openai">OpenAI Chat 兼容（/chat/completions）</option>
+              <option value="openai_responses">OpenAI Responses（/responses）</option>
+              <option value="anthropic">Anthropic Messages（/messages）</option>
+              <option value="gemini">Google Gemini 原生（:generateContent）</option>
+            </select>
+          </div>
+          <div>
+            <label for="optAiProfile">客户端身份（兼容仅限 CLI 密钥）</label>
+            <select id="optAiProfile">
+              <option value="clearclip">ClearClip 桌面端（去 Origin，推荐）</option>
+              <option value="claude_cli">Claude Code CLI（专治仅限 CLI 密钥）</option>
+              <option value="codex_cli">OpenAI Codex CLI</option>
+              <option value="gemini_cli">Google Gemini CLI</option>
+              <option value="openai_sdk">OpenAI Node SDK</option>
+              <option value="custom">自定义 User-Agent</option>
+            </select>
+          </div>
+          <div id="optAiCustomUaRow" class="hidden">
+            <label for="optAiCustomUa">自定义 User-Agent</label>
+            <input id="optAiCustomUa" type="text" placeholder="例如 claude-cli/1.0.51" />
+          </div>
+          <div>
+            <label for="optAiUrl">接口地址（Base URL）</label>
+            <input id="optAiUrl" type="text" placeholder="例如 https://api.openai.com/v1" />
+          </div>
+          <div>
+            <label for="optAiKey">API Key（本机 Ollama 可留空）</label>
+            <input id="optAiKey" type="password" autocomplete="off" placeholder="sk-..." />
+          </div>
+          <div id="optAiModelSelRow" class="hidden">
+            <label for="optAiModelSel">已拉取模型（快捷选择）</label>
+            <select id="optAiModelSel"></select>
+          </div>
+          <div>
+            <label for="optAiModel">模型名称</label>
+            <input id="optAiModel" type="text" placeholder="手动输入或点击“拉取模型列表”" />
+          </div>
+        </div>
+
+        <div id="grantBanner" class="opt-grant-box hidden">
+          <div>
+            <b>一键授权 AI 接口跨域访问</b>
+            <div id="grantBannerDesc" class="mute"></div>
+          </div>
+          <span class="grow"></span>
+          <button id="grantOriginBtn" class="small" type="button">授权此接口域名</button>
+          <button id="grantAllBtn" class="sec small" type="button">授权访问所有网页</button>
+        </div>
+
+        <div class="opt-actions">
+          <button id="optAiFetchModels" class="sec small" type="button">拉取模型列表</button>
+          <button id="optAiTest" class="sec small" type="button">测试连接</button>
+          <button id="optAiSave" class="small" type="button">保存 AI 配置</button>
+          <span id="optAiStatus" class="mute"></span>
+        </div>
+      </section>
+
       <section class="opt-card" data-section="general">
         <h2>常规与截图行为</h2>
         <div class="opt-row">
@@ -109,7 +196,6 @@ body { max-width: 1120px; margin: 0 auto; padding: 18px 22px; width: auto; }
         <div class="opt-grid">
           <div class="opt-tile"><b>标签收纳工作台</b><span class="mute">分类收起标签页释放内存、批量节流打开、本地 Markdown 导出与目录同步</span><a class="lnk" href="tabs.html" target="_blank">打开 ↗</a></div>
           <div class="opt-tile"><b>拼图与标注工作台</b><span class="mute">本地拼图、自由画布、标注、打码与导出</span><a class="lnk" href="overview.html?collage=1" target="_blank">打开 ↗</a></div>
-          <div class="opt-tile"><b>稍后看清单（简版）</b><span class="mute">与标签收纳共享数据，支持标签、备注、筛选与批量发送</span><a class="lnk" href="later.html" target="_blank">打开 ↗</a></div>
           <div class="opt-tile"><b>网页高亮与批注</b><span class="mute">颜色筛选、个人批注、定位原句与同步</span><a class="lnk" href="highlights.html" target="_blank">打开 ↗</a></div>
           <div class="opt-tile"><b>独立多引擎翻译窗</b><span class="mute">并排翻译、反译校对、历史记录与收藏</span><a class="lnk" href="transbox.html" target="_blank">打开 ↗</a></div>
           <div class="opt-tile"><b>本地以图搜图</b><span class="mute">支持拖拽、Ctrl+V 粘贴与搜前局部裁剪</span><a class="lnk" href="search.html" target="_blank">打开 ↗</a></div>

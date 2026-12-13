@@ -17,8 +17,8 @@ function mutateTabStash(fn) {
   return p
 }
 
-/** 打开或聚焦独立全屏工作台（tabs.html）。 */
-async function openTabStashPage(hash = '') {
+/** 打开或聚焦独立全屏工作台（tabs.html），新建时插在当前标签页的下一个位置。 */
+async function openTabStashPage(hash = '', refTab = null) {
   const baseUrl = api.runtime.getURL('tabs.html')
   const targetUrl = hash ? `${baseUrl}#${hash}` : baseUrl
   try {
@@ -32,7 +32,13 @@ async function openTabStashPage(hash = '') {
   } catch (e) {
     logErr('openTabStashPage query', e)
   }
-  return api.tabs.create({ url: targetUrl })
+  const tab = refTab || (await api.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0]
+  const createOpts = { url: targetUrl }
+  if (tab && typeof tab.index === 'number') {
+    createOpts.index = tab.index + 1
+    if (tab.windowId != null) createOpts.windowId = tab.windowId
+  }
+  return api.tabs.create(createOpts)
 }
 
 /** 读取某个 Chrome 标签组的标题（Firefox 或无 tabGroups 权限时返回空串）。 */

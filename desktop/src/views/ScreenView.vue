@@ -46,7 +46,7 @@ const MODES: { id: ScreenSettings['mode']; name: string; short: string; desc: st
   { id: 'standard', short: '译文盖在原文上', name: '标准', desc: '画面上的文字块被译文盖住，适合游戏界面、软件菜单、网页和文档。' },
   { id: 'subtitle', short: '只盯字幕区', name: '字幕', desc: '只盯字幕区，译文稳定后才显示；换句子时去重、跨屏合并，适合看视频。' },
   { id: 'manga', short: '整页识别竖排 / 横排', name: '漫画', desc: '用视觉模型整页识别、翻译，竖排原文译成竖排，横排译成横排；翻页自动清除。' },
-  { id: 'voice', short: '听声音转文字再翻译', name: '语音', desc: '听电脑正在播放的声音或麦克风（视频、直播、会议），先转成文字再翻译，显示在字幕条里；可导出字幕、一键总结。' },
+  { id: 'voice', short: '听声音直出文字（可选翻译）', name: '语音', desc: '听电脑正在播放的声音或麦克风（视频、直播、会议），默认直接极速输出识别原文，可按需开启同步翻译；支持导出字幕、一键总结。' },
 ]
 const OCRS: { id: ScreenSettings['ocr']; name: string }[] = [
   { id: 'system', name: 'Windows 自带（Win11 优先 OneOCR，快、不用下载）' },
@@ -216,6 +216,7 @@ onMounted(async () => {
   ocr.value = await api.ocrStatus().catch(() => null) // 忽略：可选数据，取不到就按空处理
   offs = [
     await ev.on(api.onScreenState((s) => (st.value = s))),
+    await ev.on(api.onVoiceTranscriptUpdated(() => void loadVoice())),
     await ev.on(api.onOcrDownload((p) => (dl.value = p.got >= p.total && p.total > 0 ? null : { got: p.got, total: p.total }))),
   ]
 })
@@ -466,7 +467,7 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
         <span v-if="st.audio" class="ok">正在听</span>
         <span v-if="st.msg" class="mute">{{ st.msg }}</span>
       </div>
-      <small class="mute">不用框选屏幕。译文显示在字幕条里（可拖动、缩放）。选“电脑正在播放的声音”时，要让视频用系统默认的输出设备播放。</small>
+      <small class="mute">不用框选屏幕。识别结果直接显示在字幕条里（可拖动、缩放）；默认直出原文响应最快，可在下方按需开启“同时翻译语音内容”。选“电脑正在播放的声音”时，要让视频用系统默认的输出设备播放。</small>
     </section>
 
     <section v-else class="card">
@@ -703,8 +704,15 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
         <small class="mute">原文是竖排的，译文也竖排；原文横排的，译文也横排。翻页（画面大幅变化）时旧译文自动清除。{{ form.mangaAck ? '已确认过上传提示。' : '第一次使用会提示一次上传图片的说明。' }}</small>
       </el-tab-pane>
 
-      <el-tab-pane label="语音翻译" name="audio">
-        <p class="mute">把电脑正在播放的声音（视频、直播、会议）或麦克风实时转成文字并翻译，显示在字幕条里。需要本机语音识别组件，先在“设置 → AI”里装好 SenseVoice，或改用云端识别。</p>
+      <el-tab-pane label="语音字幕" name="audio">
+        <p class="mute">把电脑正在播放的声音（视频、直播、会议）或麦克风实时转成文字显示在字幕条里。默认直出识别原文（零翻译延迟），也可按需开启异步翻译。需要本机语音识别组件（在“设置 → AI”里装好 SenseVoice / Qwen3-ASR / Parakeet）或云端识别引擎。</p>
+        <div class="kv">
+          <span>
+            <b>同时翻译语音内容</b>
+            <small class="mute block">关闭时听到什么语言就直接显示什么文字，响应最快；开启后先立刻显示原文，再异步翻译为目标语言</small>
+          </span>
+          <el-switch v-model="form.audioTranslate" data-testid="audio-translate" />
+        </div>
         <div class="grid">
           <div class="field"><label>听的语言</label><el-input v-model="form.audioLang" size="small" placeholder="留空 = 自动判断" /></div>
           <div class="field">
@@ -725,11 +733,13 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
             </div>
           </div>
         </div>
-        <div class="kv"><span>字幕条里同时显示原文</span><el-switch v-model="form.audioBilingual" /></div>
-        <div class="kv"><span>边说边出字<small class="mute block">先显示原文草稿，说完再换成译文；只在本机识别时</small></span><el-switch v-model="form.audioDraft" :disabled="form.audioStt !== 'local'" /></div>
-        <div class="field"><label>翻译时带上最近几句当上文：{{ form.audioContext || '不带' }}</label><el-slider v-model="form.audioContext" :min="0" :max="10" /></div>
-        <small class="mute">带上文能让同一场对话里的人名、称呼、语气保持一致；会多发一点字给翻译模型。</small>
-        <small v-if="form.audioStt !== 'local'" class="mute">云端语音引擎是说完一句发往云端识别，密钥管理与“测试连接”已统一收口到「设置 → AI → 语音转文字」；“边说边出字”草稿只在本机识别时生效。</small>
+        <div class="kv"><span>边说边出字<small class="mute block">说话过程中先显示原文草稿，说完后立即定稿；只在本机识别时</small></span><el-switch v-model="form.audioDraft" :disabled="form.audioStt !== 'local'" /></div>
+        <template v-if="form.audioTranslate">
+          <div class="kv"><span>字幕条里同时显示原文</span><el-switch v-model="form.audioBilingual" /></div>
+          <div class="field"><label>翻译时带上最近几句当上文：{{ form.audioContext || '不带' }}</label><el-slider v-model="form.audioContext" :min="0" :max="10" /></div>
+          <small class="mute">带上文能让同一场对话里的人名、称呼、语气保持一致；会多发一点字给翻译模型。</small>
+        </template>
+        <small v-if="form.audioStt !== 'local'" class="mute">云端语音引擎是说完一句直接内存发往云端识别，密钥管理与“测试连接”已统一收口到「设置 → AI → 语音转文字」；“边说边出字”草稿只在本机识别时生效。</small>
         <div class="kv"><span>语音字幕实时存到本地<small class="mute block">边听边把字幕写进一个 .srt 文件（每次“开始听”新建一个），停下来、关机、崩溃都不会丢。保存时同样做“设置 → AI”里的字幕预处理（去非语音说明和口水词），清理前的原文另存为 .srt.raw</small></span><el-switch v-model="form.audioAutosave" data-testid="audio-autosave" /></div>
         <div v-if="form.audioAutosave" class="field"><label>保存到</label><el-input v-model="form.audioSaveDir" size="small" class="mono" placeholder="留空 = 下载文件夹里的“语音字幕”" /></div>
         <div class="row">
@@ -747,7 +757,7 @@ const modeName = (m: string) => MODES.find((x) => x.id === m)?.name ?? m
           </div>
           <div v-if="!voice.length" class="mute">开始听之后，每一句都会记在这里；可以回看、导出，或让模型总结成会议纪要。</div>
           <div v-else class="vlist">
-            <div v-for="(e, i) in voice" :key="i" class="vrow"><span class="vt">{{ clock(e.startMs) }}</span><span class="vs">{{ e.src }}</span><span class="vx">{{ e.text }}</span></div>
+            <div v-for="(e, i) in voice" :key="i" class="vrow"><span class="vt">{{ clock(e.startMs) }}</span><span class="vs">{{ e.src }}</span><span v-if="e.text" class="vx">{{ e.text }}</span></div>
           </div>
           <div v-if="summary" class="vsum"><div class="row"><b>总结</b><el-button size="small" text @click="copy(summary)">复制</el-button></div><pre>{{ summary }}</pre></div>
         </div>

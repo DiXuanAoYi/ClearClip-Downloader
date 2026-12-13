@@ -329,10 +329,16 @@ pub async fn download(
                 None => data,
             };
             if let Some(net) = &opts.net {
-                net.throttle(data.len(), opts.speed_limit_kbps).await;
+                tokio::select! {
+                    _ = net.throttle(data.len(), opts.speed_limit_kbps) => {}
+                    c = wait_ctrl(&mut stop) => return Err(DlError::from_ctrl(c)),
+                }
             }
             if let Some((lim, kbps)) = &opts.batch_limit {
-                lim.consume(data.len() as u64, *kbps).await;
+                tokio::select! {
+                    _ = lim.consume(data.len() as u64, *kbps) => {}
+                    c = wait_ctrl(&mut stop) => return Err(DlError::from_ctrl(c)),
+                }
             }
             let tmp = out.with_extension("tmp");
             tokio::fs::write(&tmp, &data).await.map_err(|e| DlError::Io(format!("写入分片失败：{e}")))?;
@@ -387,7 +393,7 @@ pub async fn download(
 }
 
 fn estimate(bytes: u64, done: u64, total: u64) -> Option<u64> {
-    (done > 0).then(|| bytes / done * total)
+    (done > 0).then(|| ((bytes as u128 * total as u128) / done as u128) as u64)
 }
 
 #[cfg(test)]

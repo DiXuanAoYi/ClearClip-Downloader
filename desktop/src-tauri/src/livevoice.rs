@@ -4,8 +4,11 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
+use tauri::Emitter;
 
 use crate::error::{AppError, AppResult};
+
+pub const EVT_VOICE_TRANSCRIPT: &str = "voice-transcript-updated";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -22,20 +25,33 @@ const CAP: usize = 5000;
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    ids: Vec<u64>,
+    next_id: u64,
 }
 
-static TRANSCRIPT: Mutex<Transcript> = Mutex::new(Transcript { entries: Vec::new() });
+static TRANSCRIPT: Mutex<Transcript> = Mutex::new(Transcript { entries: Vec::new(), ids: Vec::new(), next_id: 0 });
 
 fn lock() -> std::sync::MutexGuard<'static, Transcript> {
     TRANSCRIPT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn push(start_ms: u64, end_ms: u64, src: &str, text: &str) {
-    lock().push(start_ms, end_ms, src, text);
+pub fn push(start_ms: u64, end_ms: u64, src: &str, text: &str) -> u64 {
+    lock().push(start_ms, end_ms, src, text)
+}
+
+pub fn update_translation(id: u64, text: &str) -> bool {
+    lock().update_translation(id, text)
+}
+
+pub fn emit_updated(app: &tauri::AppHandle) {
+    let _ = app.emit(EVT_VOICE_TRANSCRIPT, ());
 }
 
 pub fn clear() {
-    lock().entries.clear();
+    let mut g = lock();
+    g.entries.clear();
+    g.ids.clear();
+    drop(g);
     *SESSION_FILE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -86,15 +102,35 @@ pub fn context(n: usize) -> String {
 }
 
 impl Transcript {
-    pub fn push(&mut self, start_ms: u64, end_ms: u64, src: &str, text: &str) {
+    pub fn push(&mut self, start_ms: u64, end_ms: u64, src: &str, text: &str) -> u64 {
         let (src, text) = (src.trim(), text.trim());
         if src.is_empty() {
-            return;
+            return 0;
         }
+        self.next_id += 1;
+        let id = self.next_id;
         self.entries.push(Entry { start_ms, end_ms: end_ms.max(start_ms + 500), src: src.into(), text: text.into() });
+        self.ids.push(id);
         if self.entries.len() > CAP {
             self.entries.remove(0);
+            self.ids.remove(0);
         }
+        id
+    }
+
+    /// 异步翻译完成后，按 `push` 返回的 id 原地回填译文。
+    pub fn update_translation(&mut self, id: u64, text: &str) -> bool {
+        let text = text.trim();
+        if id == 0 || text.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self.ids.iter().position(|&x| x == id) {
+            if let Some(e) = self.entries.get_mut(pos) {
+                e.text = text.into();
+                return true;
+            }
+        }
+        false
     }
 
     /// 最近 n 句的“原文 → 译文”，给模型当上文（同一场对话里的称呼、人名、语气保持一致）。
@@ -175,8 +211,8 @@ pub struct DraftGate {
 impl DraftGate {
     /// `now` 毫秒；`audio_ms` 这一句目前已有多长；返回要不要现在做一次草稿。
     pub fn should(&mut self, now: u64, audio_ms: u64) -> bool {
-        let gap = (self.cost_ms * 2).clamp(700, 3000);
-        if audio_ms < 1200 || now.saturating_sub(self.last_at) < gap || audio_ms < self.last_len as u64 + 500 {
+        let gap = (self.cost_ms * 2).clamp(450, 3000);
+        if audio_ms < 900 || now.saturating_sub(self.last_at) < gap || audio_ms < self.last_len as u64 + 350 {
             return false;
         }
         self.last_at = now;
@@ -289,6 +325,19 @@ mod tests {
         assert_eq!(t.context(5), "Hello everyone → 大家好\nLet's start → 我们开始吧");
         assert!(t.for_summary().contains("[00:04] Let's start (我们开始吧)"));
         assert_eq!(clock(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn update_translation_fills_existing_entry_in_place() {
+        let mut t = Transcript::default();
+        let id1 = t.push(0, 1_000, "Hello", "");
+        let id2 = t.push(1_200, 2_200, "World", "");
+        assert!(id1 > 0 && id2 > id1);
+        assert!(t.update_translation(id1, "你好"));
+        assert!(!t.update_translation(id2, "   "));
+        assert!(!t.update_translation(999, "不存在"));
+        assert_eq!(t.entries[0].text, "你好");
+        assert_eq!(t.entries[1].text, "");
     }
 
     #[test]

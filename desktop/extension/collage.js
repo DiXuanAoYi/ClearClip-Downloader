@@ -139,6 +139,8 @@
     polyDraftId: null,
     polyPreviewPt: null,
     penDraftId: null,
+    activePenHandle: null,
+    hoverPenHandle: null,
     inlineEditing: null,
     groupActiveTool: { nav: 'select', lines: 'arrow', shapes: 'rect', text: 'text', draw: 'brush', fx: 'mosaic', inspect: 'measure' },
     // v1.33.0 新增 10 项高频工具状态
@@ -644,11 +646,101 @@
     }
   }
 
-  function recomputeAndDraw() {
-    st.layout = computeCurrentLayout()
+  // ---------- 预览底层缓存、CPU 采样缓存与 rAF 合帧绘制 ----------
+
+  const MAX_PREVIEW_BACKING_EDGE = 2400
+  const MAX_PREVIEW_BACKING_PIXELS = 2400 * 2400
+  const MAX_SAMPLE_EDGE = 1400
+
+  let _baseCache = { canvas: null, key: '', w: 0, h: 0 }
+  let _sampleCache = { canvas: null, ctx: null, key: '', imgData: null, w: 0, h: 0, scale: 1, mkContentX: 0, mkContentY: 0 }
+  let _drawRaf = 0
+  let _drawNeedsLayout = false
+
+  function computeSceneContentKey(mk) {
+    const L = st.layout
+    if (!L) return ''
+    const cropPart = st.canvasCrop ? `crop:${st.canvasCrop.rect.x},${st.canvasCrop.rect.y},${st.canvasCrop.rect.w},${st.canvasCrop.rect.h}` : ''
+    const itemParts = st.items.map((it) => {
+      const c = it.crop ? `${it.crop.x},${it.crop.y},${it.crop.w},${it.crop.h}` : ''
+      const f = it.filter ? `${it.filter.brightness},${it.filter.contrast},${it.filter.saturate},${it.filter.hue},${it.filter.blur},${it.filter.grayscale},${it.filter.sepia},${it.filter.invert}` : ''
+      return `${it.id}:${it.visible !== false ? 1 : 0}:${it.bmp ? 1 : 0}:${it.w}x${it.h}:${it.rot || 0}:${it.flipX ? 1 : 0}${it.flipY ? 1 : 0}:${it.fit || ''}:${it.zoom || 1}:${it.panX || 0},${it.panY || 0}:${it.opacity ?? 1}:${it.label || ''}:${c}:${f}`
+    }).join('|')
+    const boxParts = (L.boxes || []).map((b) => `${b.id}@${b.x},${b.y},${b.w},${b.h},${b.fit || ''}`).join('|')
+    const cmpPart = st.workMode === 'compare'
+      ? `cmp:${st.compareStyle || ''}:${st.compareDir || ''}:${(st.compareSplits || [st.compareSplit]).join(',')}:${st.compareLabelStyle || ''}:${(st.compareLabels || []).join(',')}`
+      : ''
+    return [
+      L.canvasW, L.canvasH,
+      st.workMode, st.bgType, st.bg, st.bgGrad, st.bgPattern, st.bgPatternColor, st.bgPatternGap,
+      st.frameStyle, st.frameColor, st.frameWidth, st.radius, st.shadow, st.borderWidth, st.borderColor, st.showLabel ? 1 : 0,
+      st.mockupStyle, st.mockupPadding, st.mockupRadius, st.mockupShadow, st.mockupBorder !== false ? 1 : 0, st.mockupTitle || '',
+      mk.totalW, mk.totalH, mk.contentX, mk.contentY,
+      st.headerText || '', st.headerRight || '', st.headerSub || '', st.headerAlign || '', st.headerSize || '', st.headerColor || '', st.headerBg || '',
+      st.footerText || '', st.footerRight || '', st.timeEnabled ? 1 : 0, st.timeFmt || '', st.timePos || '', st.customTime || '',
+      cropPart, cmpPart, boxParts, itemParts,
+    ].join('#')
+  }
+
+  /** 获取底层静态画布的 CPU ImageData（惰性渲染到 willReadFrequently 离屏画布，避免 GPU→CPU 读回卡顿，也不受标注/色卡引线干扰）。 */
+  function getSampleData() {
+    if (!st.layout || !st.items.length) return null
+    const mk = activeMockup(st.layout)
+    const sceneKey = computeSceneContentKey(mk)
+    if (_sampleCache.imgData && _sampleCache.key === sceneKey) return _sampleCache
+    const totalW = Math.max(1, mk.totalW)
+    const totalH = Math.max(1, mk.totalH)
+    const sampleScale = Math.min(1, MAX_SAMPLE_EDGE / Math.max(totalW, totalH))
+    const sw = Math.max(1, Math.round(totalW * sampleScale))
+    const sh = Math.max(1, Math.round(totalH * sampleScale))
+    if (!_sampleCache.canvas) {
+      _sampleCache.canvas = document.createElement('canvas')
+      _sampleCache.ctx = _sampleCache.canvas.getContext('2d', { willReadFrequently: true })
+    }
+    if (_sampleCache.canvas.width !== sw) _sampleCache.canvas.width = sw
+    if (_sampleCache.canvas.height !== sh) _sampleCache.canvas.height = sh
+    try {
+      const renderBase = R.renderBaseToContext || R.renderToContext
+      renderBase(_sampleCache.ctx, st, st.layout, {
+        scale: sampleScale,
+        outW: sw,
+        outH: sh,
+        viewOffsetX: 0,
+        viewOffsetY: 0,
+        viewW: totalW,
+        viewH: totalH,
+        showOverlay: false,
+        skipGrid: true,
+      })
+      _sampleCache.imgData = _sampleCache.ctx.getImageData(0, 0, sw, sh)
+      _sampleCache.key = sceneKey
+      _sampleCache.w = sw
+      _sampleCache.h = sh
+      _sampleCache.scale = sampleScale
+      _sampleCache.mkContentX = mk.contentX || 0
+      _sampleCache.mkContentY = mk.contentY || 0
+      return _sampleCache
+    } catch {
+      return null
+    }
+  }
+
+  /** 从 CPU 采样缓存读取画布内容坐标 (pt.x, pt.y) 处的 RGB 颜色。 */
+  function sampleCanvasPixel(pt) {
+    const cache = getSampleData()
+    if (!cache || !cache.imgData) return null
+    const sx = Math.max(0, Math.min(cache.w - 1, Math.round((pt.x + cache.mkContentX) * cache.scale)))
+    const sy = Math.max(0, Math.min(cache.h - 1, Math.round((pt.y + cache.mkContentY) * cache.scale)))
+    const off = (sy * cache.w + sx) * 4
+    const d = cache.imgData.data
+    return { r: d[off], g: d[off + 1], b: d[off + 2], a: d[off + 3] }
+  }
+
+  function drawFrameFast() {
+    if (!st.layout) st.layout = computeCurrentLayout()
     const stage = $('cStage')
     const cv = $('cCanvas')
-    if (!stage || !cv) return
+    if (!stage || !cv) return null
     const availW = Math.max(260, stage.clientWidth - 36)
     const availH = Math.max(220, stage.clientHeight - 36)
     const mk = activeMockup(st.layout)
@@ -681,27 +773,111 @@
       st.viewPanX = clamped.panX
       st.viewPanY = clamped.panY
     }
-    cv.style.width = `${cssW}px`
-    cv.style.height = `${cssH}px`
-    cv.style.transform = st.viewPanX || st.viewPanY ? `translate(${st.viewPanX}px, ${st.viewPanY}px)` : ''
-    cv.width = Math.max(1, Math.round(cssW * dpr))
-    cv.height = Math.max(1, Math.round(cssH * dpr))
+    const cssWStr = `${cssW}px`
+    const cssHStr = `${cssH}px`
+    if (cv.style.width !== cssWStr) cv.style.width = cssWStr
+    if (cv.style.height !== cssHStr) cv.style.height = cssHStr
+    const tfm = st.viewPanX || st.viewPanY ? `translate(${st.viewPanX}px, ${st.viewPanY}px)` : ''
+    if (cv.style.transform !== tfm) cv.style.transform = tfm
+
+    // 限制后备缓冲区像素上限（防止 200%~400% 缩放时分配超大 GPU 纹理）且仅在尺寸变化时重分配
+    const rawW = Math.max(1, Math.round(cssW * dpr))
+    const rawH = Math.max(1, Math.round(cssH * dpr))
+    const edgeCap = Math.min(1, MAX_PREVIEW_BACKING_EDGE / Math.max(rawW, rawH))
+    const pxCap = Math.min(1, Math.sqrt(MAX_PREVIEW_BACKING_PIXELS / Math.max(1, rawW * rawH)))
+    const backingCap = Math.min(edgeCap, pxCap)
+    const targetW = Math.max(1, Math.round(rawW * backingCap))
+    const targetH = Math.max(1, Math.round(rawH * backingCap))
+    const renderScale = fitScale * dpr * backingCap
+    if (cv.width !== targetW) cv.width = targetW
+    if (cv.height !== targetH) cv.height = targetH
+
     if (st.items.length > 0) {
       const ctx = cv.getContext('2d')
       try {
-        R.renderToContext(ctx, st, st.layout, {
-          scale: fitScale * dpr,
-          outW: cv.width,
-          outH: cv.height,
-          viewOffsetX,
-          viewOffsetY,
-          viewW,
-          viewH,
-          showOverlay: true,
-        })
+        const baseKey = `${targetW}x${targetH}@${renderScale.toFixed(4)}@${viewOffsetX},${viewOffsetY}@g${st.showGrid ? 1 : 0}@${computeSceneContentKey(mk)}`
+        if (R.renderBaseToContext && R.renderOverlayToContext) {
+          if (!_baseCache.canvas) _baseCache.canvas = document.createElement('canvas')
+          if (_baseCache.key !== baseKey || _baseCache.w !== targetW || _baseCache.h !== targetH) {
+            if (_baseCache.canvas.width !== targetW) _baseCache.canvas.width = targetW
+            if (_baseCache.canvas.height !== targetH) _baseCache.canvas.height = targetH
+            const bctx = _baseCache.canvas.getContext('2d')
+            R.renderBaseToContext(bctx, st, st.layout, {
+              scale: renderScale,
+              outW: targetW,
+              outH: targetH,
+              viewOffsetX,
+              viewOffsetY,
+              viewW,
+              viewH,
+              showOverlay: true,
+            })
+            _baseCache.key = baseKey
+            _baseCache.w = targetW
+            _baseCache.h = targetH
+          }
+          ctx.clearRect(0, 0, targetW, targetH)
+          ctx.drawImage(_baseCache.canvas, 0, 0)
+          R.renderOverlayToContext(ctx, st, st.layout, {
+            scale: renderScale,
+            outW: targetW,
+            outH: targetH,
+            viewOffsetX,
+            viewOffsetY,
+            viewW,
+            viewH,
+            showOverlay: true,
+          })
+        } else {
+          R.renderToContext(ctx, st, st.layout, {
+            scale: renderScale,
+            outW: targetW,
+            outH: targetH,
+            viewOffsetX,
+            viewOffsetY,
+            viewW,
+            viewH,
+            showOverlay: true,
+          })
+        }
       } catch (err) {
         console.error('[ClearClip Collage] render error:', err)
       }
+    } else {
+      cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height)
+    }
+    return { fitScale, mk }
+  }
+
+  /** rAF 合帧快速重绘：复用底层缓存仅重绘标注与交互覆盖层，跳过布局重算与侧边栏 DOM 同步。 */
+  function scheduleDraw() {
+    if (_drawRaf) return
+    _drawRaf = requestAnimationFrame(() => {
+      _drawRaf = 0
+      const needLayout = _drawNeedsLayout
+      _drawNeedsLayout = false
+      if (needLayout) st.layout = computeCurrentLayout()
+      drawFrameFast()
+    })
+  }
+
+  /** rAF 合帧重算布局并重绘（用于拖拽图片图层/对比分割线/裁切框期间，跳过侧边栏 DOM 重建）。 */
+  function scheduleLayoutDraw() {
+    _drawNeedsLayout = true
+    scheduleDraw()
+  }
+
+  function recomputeAndDraw() {
+    if (_drawRaf) {
+      cancelAnimationFrame(_drawRaf)
+      _drawRaf = 0
+      _drawNeedsLayout = false
+    }
+    st.layout = computeCurrentLayout()
+    const res = drawFrameFast()
+    if (!res) return
+    const { fitScale, mk } = res
+    if (st.items.length > 0) {
       $('cViewPct').textContent = `${Math.round(fitScale * 100)}%`
     } else {
       $('cViewPct').textContent = '适应'
@@ -2883,19 +3059,13 @@
         return
       }
       if (st.tool === 'colorSwatch') {
-        const cv = $('cCanvas')
-        const rect = cv.getBoundingClientRect()
-        const dpr = cv.width / Math.max(1, rect.width)
-        const px = Math.max(0, Math.min(cv.width - 1, Math.round((e.clientX - rect.left) * dpr)))
-        const py = Math.max(0, Math.min(cv.height - 1, Math.round((e.clientY - rect.top) * dpr)))
-        try {
-          const data = cv.getContext('2d').getImageData(px, py, 1, 1).data
-          const hex = `#${[data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase()
-          const rgb = `rgb(${data[0]}, ${data[1]}, ${data[2]})`
-          navigator.clipboard?.writeText?.(hex).catch(() => {})
+        const pxCol = sampleCanvasPixel(pt)
+        if (pxCol) {
+          const hex = `#${[pxCol.r, pxCol.g, pxCol.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase()
+          const rgb = `rgb(${pxCol.r}, ${pxCol.g}, ${pxCol.b})`
           const cardX = Math.round(pt.x + 34)
           const cardY = Math.round(pt.y - 26)
-          const swVals = C.formatColorSwatchValues ? C.formatColorSwatchValues(data[0], data[1], data[2], st.swatchFormat || 'hex-rgb') : { hex, rgb, copyText: hex }
+          const swVals = C.formatColorSwatchValues ? C.formatColorSwatchValues(pxCol.r, pxCol.g, pxCol.b, st.swatchFormat || 'hex-rgb') : { hex, rgb, copyText: hex }
           navigator.clipboard?.writeText?.(swVals.copyText || hex).catch(() => {})
           const swA = {
             id,
@@ -2929,7 +3099,7 @@
           renderList()
           recomputeAndDraw()
           cMsg(`已生成色卡 ${hex} / ${rgb}（已复制 HEX）`, 'ok')
-        } catch {
+        } else {
           cMsg('无法读取该像素颜色', 'err')
         }
         return
@@ -2948,19 +3118,14 @@
         return
       }
       if (st.tool === 'eyedropper') {
-        const cv = $('cCanvas')
-        const rect = cv.getBoundingClientRect()
-        const dpr = cv.width / Math.max(1, rect.width)
-        const px = Math.max(0, Math.min(cv.width - 1, Math.round((e.clientX - rect.left) * dpr)))
-        const py = Math.max(0, Math.min(cv.height - 1, Math.round((e.clientY - rect.top) * dpr)))
-        try {
-          const data = cv.getContext('2d').getImageData(px, py, 1, 1).data
-          const hex = `#${[data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+        const pxCol = sampleCanvasPixel(pt)
+        if (pxCol) {
+          const hex = `#${[pxCol.r, pxCol.g, pxCol.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`
           st.annoColor = hex
           $('cAnnoColor').value = hex
           navigator.clipboard?.writeText?.(hex).catch(() => {})
           cMsg(`已吸取画布颜色 ${hex}（已复制色值）`, 'ok')
-        } catch {
+        } else {
           cMsg('无法读取该区域颜色', 'err')
         }
         $('cEyePreview')?.classList.add('hidden')
@@ -3204,24 +3369,74 @@
         return
       }
     }
-    if (curSelA?.type === 'curveArrow' && C.hitCurveControl?.(pt, curSelA, tolCtrl)) {
-      st.drag = { kind: 'move-curve-ctrl', anno: curSelA, moved: false }
-      $('cCanvas').setPointerCapture?.(e.pointerId)
-      return
+    // 钢笔路径锚点与贝塞尔控制杆拖拽（优先于通用缩放/旋转框）
+    if (curSelA?.type === 'pen' && C.hitPenHandle) {
+      const ph = C.hitPenHandle(pt, curSelA, tolCtrl)
+      if (ph) {
+        const n = curSelA.nodes[ph.idx]
+        const b = C.annotationBounds(curSelA)
+        const xform = (Number(curSelA.rot) || curSelA.flipX || curSelA.flipY)
+          ? { cx: b.x + b.w / 2, cy: b.y + b.h / 2, rot: Number(curSelA.rot) || 0, flipX: Boolean(curSelA.flipX), flipY: Boolean(curSelA.flipY) }
+          : null
+        const kind = ph.kind === 'node' ? 'move-pen-node' : ph.kind === 'in' ? 'move-pen-in' : 'move-pen-out'
+        const origInLen = n ? Math.hypot((n.inX ?? n.x) - n.x, (n.inY ?? n.y) - n.y) : 0
+        const origOutLen = n ? Math.hypot((n.outX ?? n.x) - n.x, (n.outY ?? n.y) - n.y) : 0
+        st.drag = {
+          kind,
+          anno: curSelA,
+          idx: ph.idx,
+          xform,
+          origDragLen: ph.kind === 'in' ? origInLen : origOutLen,
+          origOppLen: ph.kind === 'in' ? origOutLen : origInLen,
+          moved: false,
+        }
+        st.activePenHandle = { annoId: curSelA.id, kind: ph.kind, idx: ph.idx }
+        $('cCanvas').setPointerCapture?.(e.pointerId)
+        scheduleDraw()
+        return
+      }
+    }
+    if (curSelA?.type === 'curveArrow') {
+      const b = C.annotationBounds(curSelA)
+      const xform = (Number(curSelA.rot) || curSelA.flipX || curSelA.flipY)
+        ? { cx: b.x + b.w / 2, cy: b.y + b.h / 2, rot: Number(curSelA.rot) || 0, flipX: Boolean(curSelA.flipX), flipY: Boolean(curSelA.flipY) }
+        : null
+      if (C.hitCurveControl?.(pt, curSelA, tolCtrl)) {
+        st.drag = { kind: 'move-curve-ctrl', anno: curSelA, xform, moved: false }
+        $('cCanvas').setPointerCapture?.(e.pointerId)
+        return
+      }
+      const ep = C.hitLineEndpoint?.(pt, curSelA, tolCtrl)
+      if (ep) {
+        st.drag = { kind: 'move-line-end', anno: curSelA, which: ep, xform, moved: false }
+        $('cCanvas').setPointerCapture?.(e.pointerId)
+        return
+      }
     }
     if ((curSelA?.type === 'callout' || curSelA?.type === 'colorSwatch') && C.hitCalloutTail?.(pt, curSelA, tolCtrl)) {
       st.drag = { kind: 'move-callout-tail', anno: curSelA, moved: false }
       $('cCanvas').setPointerCapture?.(e.pointerId)
       return
     }
-    if (curSelA?.type === 'measure') {
-      if (Math.hypot(pt.x - curSelA.x, pt.y - curSelA.y) <= tolCtrl) {
-        st.drag = { kind: 'move-measure-end', anno: curSelA, which: 'start', moved: false }
+    if (curSelA && (curSelA.type === 'line' || curSelA.type === 'arrow' || curSelA.type === 'doubleArrow' || curSelA.type === 'brace') && C.hitLineEndpoint) {
+      const ep = C.hitLineEndpoint(pt, curSelA, tolCtrl)
+      if (ep) {
+        const b = C.annotationBounds(curSelA)
+        const xform = (Number(curSelA.rot) || curSelA.flipX || curSelA.flipY)
+          ? { cx: b.x + b.w / 2, cy: b.y + b.h / 2, rot: Number(curSelA.rot) || 0, flipX: Boolean(curSelA.flipX), flipY: Boolean(curSelA.flipY) }
+          : null
+        st.drag = { kind: 'move-line-end', anno: curSelA, which: ep, xform, moved: false }
         $('cCanvas').setPointerCapture?.(e.pointerId)
         return
       }
-      if (Math.hypot(pt.x - curSelA.x2, pt.y - curSelA.y2) <= tolCtrl) {
-        st.drag = { kind: 'move-measure-end', anno: curSelA, which: 'end', moved: false }
+    }
+    if (curSelA?.type === 'measure') {
+      const ep = C.hitLineEndpoint ? C.hitLineEndpoint(pt, curSelA, tolCtrl) : (
+        Math.hypot(pt.x - curSelA.x, pt.y - curSelA.y) <= tolCtrl ? 'start'
+          : Math.hypot(pt.x - curSelA.x2, pt.y - curSelA.y2) <= tolCtrl ? 'end' : null
+      )
+      if (ep) {
+        st.drag = { kind: 'move-measure-end', anno: curSelA, which: ep, moved: false }
         $('cCanvas').setPointerCapture?.(e.pointerId)
         return
       }
@@ -3381,33 +3596,40 @@
     recomputeAndDraw()
   }
 
+  function toDragLocalPt(pt, xform) {
+    if (!xform) return pt
+    let lp = xform.rot && C.rotatePointAround ? C.rotatePointAround(pt, xform.cx, xform.cy, -xform.rot) : { x: pt.x, y: pt.y }
+    if (xform.flipX || xform.flipY) {
+      lp = {
+        x: xform.flipX ? 2 * xform.cx - lp.x : lp.x,
+        y: xform.flipY ? 2 * xform.cy - lp.y : lp.y,
+      }
+    }
+    return lp
+  }
+
   function onPointerMove(e) {
     const pt = canvasPoint(e)
-    // 吸管实时取色浮标
+    // 吸管实时取色浮标（走 CPU 底层采样缓存，零 GPU 读回卡顿）
     if ((st.tool === 'eyedropper' || st.tool === 'colorSwatch') && !st.drag && !st.canvasCrop) {
       const eye = $('cEyePreview')
-      const cv = $('cCanvas')
-      if (eye && cv) {
-        const rect = cv.getBoundingClientRect()
-        const dpr = cv.width / Math.max(1, rect.width)
-        const px = Math.max(0, Math.min(cv.width - 1, Math.round((e.clientX - rect.left) * dpr)))
-        const py = Math.max(0, Math.min(cv.height - 1, Math.round((e.clientY - rect.top) * dpr)))
-        try {
-          const data = cv.getContext('2d').getImageData(px, py, 1, 1).data
-          const hex = `#${[data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+      if (eye) {
+        const pxCol = sampleCanvasPixel(pt)
+        if (pxCol) {
+          const hex = `#${[pxCol.r, pxCol.g, pxCol.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`
           eye.classList.remove('hidden')
           eye.style.left = `${e.clientX + 16}px`
           eye.style.top = `${e.clientY + 16}px`
           if ($('cEyeSwatch')) $('cEyeSwatch').style.background = hex
           if ($('cEyeHex')) $('cEyeHex').textContent = hex
-        } catch { /* ignore */ }
+        }
       }
     }
 
     if (st.canvasCrop?.drag) {
       st.canvasCrop.rect = dragCropRect(st.canvasCrop.drag, pt, st.layout.canvasW, st.layout.canvasH, 24, st.canvasCrop.aspect, { allowOutside: true })
       updateCanvasCropInfo()
-      recomputeAndDraw()
+      scheduleLayoutDraw()
       return
     }
     if (!st.drag) {
@@ -3418,47 +3640,55 @@
           const rawNext = e.shiftKey && C.snapLineShift ? C.snapLineShift(last.x, last.y, pt.x, pt.y) : pt
           const spNext = applySnapFeedback(snapPointGlobal(rawNext, { excludeId: draft.id, anchorPt: last }))
           st.polyPreviewPt = { x: spNext.x, y: spNext.y }
-          recomputeAndDraw()
+          scheduleDraw()
         }
       } else if (st.tool === 'smartDetect' && C.detectElementBoxFromRGBA) {
         const now = Date.now()
         if (now - (st._lastSmartDetectAt || 0) >= 45) {
           st._lastSmartDetectAt = now
-          const cv = $('cCanvas')
-          if (cv && cv.width > 4 && cv.height > 4) {
-            const rect = cv.getBoundingClientRect()
-            const dpr = cv.width / Math.max(1, rect.width)
-            const px = Math.max(0, Math.min(cv.width - 1, Math.round((e.clientX - rect.left) * dpr)))
-            const py = Math.max(0, Math.min(cv.height - 1, Math.round((e.clientY - rect.top) * dpr)))
+          const cache = getSampleData()
+          if (cache && cache.imgData && cache.w > 4 && cache.h > 4) {
+            const sx = Math.max(0, Math.min(cache.w - 1, Math.round((pt.x + cache.mkContentX) * cache.scale)))
+            const sy = Math.max(0, Math.min(cache.h - 1, Math.round((pt.y + cache.mkContentY) * cache.scale)))
             try {
-              const imgData = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height)
               const tolVal = Math.max(10, Math.min(60, Number(st.smartTol) || 26))
               const padVal = Math.max(0, Math.min(24, Number(st.smartPad) || 0))
-              const boxPx = C.detectElementBoxFromRGBA(imgData.data, cv.width, cv.height, px, py, { threshold: tolVal, maxRadius: Math.round(Math.min(cv.width, cv.height) * 0.45) })
-              const sc = st.viewScale || 1
-              const mk = activeMockup(st.layout)
-              const ratio = dpr * sc
-              if (boxPx && ratio > 0) {
+              const boxPx = C.detectElementBoxFromRGBA(cache.imgData.data, cache.w, cache.h, sx, sy, { threshold: tolVal, maxRadius: Math.round(Math.min(cache.w, cache.h) * 0.45) })
+              if (boxPx && cache.scale > 0) {
                 st.smartDetectBox = {
-                  x: Math.round(boxPx.x / ratio + (st.viewOffsetX || 0) - (mk.contentX || 0) - padVal),
-                  y: Math.round(boxPx.y / ratio + (st.viewOffsetY || 0) - (mk.contentY || 0) - padVal),
-                  w: Math.max(12, Math.round(boxPx.w / ratio + padVal * 2)),
-                  h: Math.max(12, Math.round(boxPx.h / ratio + padVal * 2)),
+                  x: Math.round(boxPx.x / cache.scale - cache.mkContentX - padVal),
+                  y: Math.round(boxPx.y / cache.scale - cache.mkContentY - padVal),
+                  w: Math.max(12, Math.round(boxPx.w / cache.scale + padVal * 2)),
+                  h: Math.max(12, Math.round(boxPx.h / cache.scale + padVal * 2)),
                 }
               } else {
                 st.smartDetectBox = null
               }
-              recomputeAndDraw()
+              scheduleDraw()
             } catch { /* ignore */ }
           }
         }
+      } else if (st.tool === 'select' && st.selAnnoId && C.hitPenHandle) {
+        const curSelA = st.annotations.find((x) => x.id === st.selAnnoId && !x.locked && x.visible !== false)
+        let nextHover = null
+        if (curSelA?.type === 'pen') {
+          const tolCtrl = Math.max(12, 14 / (st.viewScale || 1))
+          const ph = C.hitPenHandle(pt, curSelA, tolCtrl)
+          if (ph) nextHover = { annoId: curSelA.id, kind: ph.kind, idx: ph.idx }
+        }
+        const prev = st.hoverPenHandle
+        const changed = (prev?.annoId !== nextHover?.annoId) || (prev?.kind !== nextHover?.kind) || (prev?.idx !== nextHover?.idx)
+        if (changed) {
+          st.hoverPenHandle = nextHover
+          scheduleDraw()
+        }
       } else if (st.smartGuides !== false && !NON_SNAP_HOVER_TOOLS.has(st.tool)) {
         applySnapFeedback(snapPointGlobal(pt))
-        recomputeAndDraw()
+        scheduleDraw()
       } else if (st.measureSnapPt) {
         st.measureSnapPt = null
         st.guides = []
-        recomputeAndDraw()
+        scheduleDraw()
       }
       return
     }
@@ -3487,7 +3717,7 @@
       const sp = applySnapFeedback(snapPointGlobal(pt, { allowX: !isH, allowY: isH }))
       st.tearRect.x2 = isH ? pt.x : sp.x
       st.tearRect.y2 = isH ? sp.y : pt.y
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3499,7 +3729,7 @@
         w: Math.round(Math.abs(sp.x - st.drag.startPt.x)),
         h: Math.round(Math.abs(sp.y - st.drag.startPt.y)),
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3510,9 +3740,72 @@
         const dy = Math.round(pt.y - node.y)
         node.outX = node.x + dx
         node.outY = node.y + dy
-        node.inX = node.x - dx
-        node.inY = node.y - dy
-        recomputeAndDraw()
+        if (!e.altKey) {
+          node.inX = node.x - dx
+          node.inY = node.y - dy
+        }
+        scheduleDraw()
+      }
+      return
+    }
+
+    if (st.drag.kind === 'move-pen-node') {
+      const n = st.drag.anno.nodes?.[st.drag.idx]
+      if (n) {
+        st.drag.moved = true
+        const lp = toDragLocalPt(pt, st.drag.xform)
+        const sp = !st.drag.xform ? applySnapFeedback(snapPointGlobal(lp, { excludeId: st.drag.anno.id })) : { x: Math.round(lp.x), y: Math.round(lp.y) }
+        const dx = sp.x - n.x
+        const dy = sp.y - n.y
+        n.x = sp.x
+        n.y = sp.y
+        n.inX = (n.inX ?? n.x) + dx
+        n.inY = (n.inY ?? n.y) + dy
+        n.outX = (n.outX ?? n.x) + dx
+        n.outY = (n.outY ?? n.y) + dy
+        scheduleDraw()
+      }
+      return
+    }
+
+    if (st.drag.kind === 'move-pen-in' || st.drag.kind === 'move-pen-out') {
+      const n = st.drag.anno.nodes?.[st.drag.idx]
+      if (n) {
+        st.drag.moved = true
+        const lp = toDragLocalPt(pt, st.drag.xform)
+        const hx = Math.round(lp.x)
+        const hy = Math.round(lp.y)
+        const isIn = st.drag.kind === 'move-pen-in'
+        if (isIn) {
+          n.inX = hx
+          n.inY = hy
+        } else {
+          n.outX = hx
+          n.outY = hy
+        }
+        if (!e.altKey) {
+          const vx = hx - n.x
+          const vy = hy - n.y
+          const len = Math.hypot(vx, vy)
+          const origOppLen = st.drag.origOppLen || 0
+          const origDragLen = st.drag.origDragLen || 0
+          const keepOppLen = origOppLen > 1.5 && Math.abs(origOppLen - origDragLen) > 2
+          let ox = n.x
+          let oy = n.y
+          if (len >= 0.5) {
+            const targetLen = keepOppLen ? origOppLen : len
+            ox = Math.round(n.x - (vx / len) * targetLen)
+            oy = Math.round(n.y - (vy / len) * targetLen)
+          }
+          if (isIn) {
+            n.outX = ox
+            n.outY = oy
+          } else {
+            n.inX = ox
+            n.inY = oy
+          }
+        }
+        scheduleDraw()
       }
       return
     }
@@ -3528,7 +3821,7 @@
         tail.ty = spTip.y
         if (C.nearestBubbleT) tail.t = C.nearestBubbleT(a, pt)
         tail._retract = Boolean(C.isInsideBubble && C.isInsideBubble(a, pt))
-        recomputeAndDraw()
+        scheduleDraw()
       }
       return
     }
@@ -3539,7 +3832,7 @@
       const tail = a.tails?.[st.drag.tailIdx]
       if (tail && C.adjustBubbleTailRoot) {
         C.adjustBubbleTailRoot(a, tail, st.drag.side, pt)
-        recomputeAndDraw()
+        scheduleDraw()
       }
       return
     }
@@ -3560,7 +3853,7 @@
       }
       st.selIds = ids
       st.selId = ids[0] || null
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3572,7 +3865,7 @@
         if (st.selAnnoId === hitE.id) st.selAnnoId = null
         st.drag.erased = true
         renderList()
-        recomputeAndDraw()
+        scheduleDraw()
       }
       return
     }
@@ -3596,7 +3889,7 @@
         $('cCompareSplit').value = String(Math.round(st.compareSplit * 100))
         $('cCompareSplitVal').textContent = `${Math.round(st.compareSplit * 100)}%`
       }
-      recomputeAndDraw()
+      scheduleLayoutDraw()
       return
     }
 
@@ -3706,7 +3999,7 @@
           a.h = dh
         }
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3715,7 +4008,7 @@
       const sp = applySnapFeedback(snapPointGlobal(pt, { excludeId: st.drag.anno.id }))
       st.drag.anno.srcX = sp.x
       st.drag.anno.srcY = sp.y
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3735,16 +4028,45 @@
         st.drag.anno.srcX = candX
         st.drag.anno.srcY = candY
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
     if (st.drag.kind === 'move-curve-ctrl') {
       st.drag.moved = true
-      const sp = applySnapFeedback(snapPointGlobal(pt, { excludeId: st.drag.anno.id }))
+      const lp = toDragLocalPt(pt, st.drag.xform)
+      const sp = !st.drag.xform ? applySnapFeedback(snapPointGlobal(lp, { excludeId: st.drag.anno.id })) : { x: Math.round(lp.x), y: Math.round(lp.y) }
       st.drag.anno.cx = sp.x
       st.drag.anno.cy = sp.y
-      recomputeAndDraw()
+      scheduleDraw()
+      return
+    }
+
+    if (st.drag.kind === 'move-line-end') {
+      st.drag.moved = true
+      const a = st.drag.anno
+      const isStart = st.drag.which === 'start'
+      const anchor = isStart ? { x: a.x2, y: a.y2 } : { x: a.x, y: a.y }
+      const lp = toDragLocalPt(pt, st.drag.xform)
+      let cand = lp
+      let allowX = true
+      let allowY = true
+      if (e.shiftKey && C.snapLineShift) {
+        cand = C.snapLineShift(anchor.x, anchor.y, lp.x, lp.y)
+        if (cand.x === anchor.x) allowX = false
+        if (cand.y === anchor.y) allowY = false
+      }
+      const sp = !st.drag.xform
+        ? applySnapFeedback(snapPointGlobal(cand, { excludeId: a.id, anchorPt: anchor, allowX, allowY }))
+        : { x: Math.round(cand.x), y: Math.round(cand.y) }
+      if (isStart) {
+        a.x = sp.x
+        a.y = sp.y
+      } else {
+        a.x2 = sp.x
+        a.y2 = sp.y
+      }
+      scheduleDraw()
       return
     }
 
@@ -3755,21 +4077,14 @@
       a.tailX = sp.x
       a.tailY = sp.y
       if (a.type === 'colorSwatch') {
-        const cv = $('cCanvas')
-        if (cv && cv.width > 2 && cv.height > 2) {
-          const rect = cv.getBoundingClientRect()
-          const dpr = cv.width / Math.max(1, rect.width)
-          const px = Math.max(0, Math.min(cv.width - 1, Math.round((e.clientX - rect.left) * dpr)))
-          const py = Math.max(0, Math.min(cv.height - 1, Math.round((e.clientY - rect.top) * dpr)))
-          try {
-            const data = cv.getContext('2d').getImageData(px, py, 1, 1).data
-            const hex = `#${[data[0], data[1], data[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase()
-            a.sampledHex = hex
-            a.sampledRgb = `rgb(${data[0]}, ${data[1]}, ${data[2]})`
-          } catch { /* ignore */ }
+        const pxCol = sampleCanvasPixel({ x: a.tailX, y: a.tailY })
+        if (pxCol) {
+          const hex = `#${[pxCol.r, pxCol.g, pxCol.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`.toUpperCase()
+          a.sampledHex = hex
+          a.sampledRgb = `rgb(${pxCol.r}, ${pxCol.g}, ${pxCol.b})`
         }
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3799,7 +4114,7 @@
       }
       st.guides = sp.guides || []
       st.measureSnapPt = sp.snappedX || sp.snappedY ? { x: sp.x, y: sp.y } : null
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3818,7 +4133,7 @@
       const refPt = idx > 0 ? a.points[idx - 1] : a.points[idx + 1]
       const spPoly = applySnapFeedback(snapPointGlobal({ x: nx, y: ny }, { excludeId: a.id, anchorPt: refPt }))
       a.points[idx] = { x: spPoly.x, y: spPoly.y }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3830,7 +4145,7 @@
       while (deg > 180) deg -= 360
       while (deg < -180) deg += 360
       st.drag.anno.rot = deg
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3858,7 +4173,7 @@
         a.h = Math.round(sn.h)
         st.guides = sn.guides || []
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3896,7 +4211,7 @@
         st.guides = []
         st.distances = []
       }
-      recomputeAndDraw()
+      scheduleDraw()
       return
     }
 
@@ -3912,7 +4227,7 @@
       while (deg > 180) deg -= 360
       while (deg < -180) deg += 360
       it.rot = deg
-      recomputeAndDraw()
+      scheduleLayoutDraw()
       return
     }
 
@@ -3994,7 +4309,7 @@
       } else {
         st.moveGuide = null
       }
-      recomputeAndDraw()
+      scheduleLayoutDraw()
     } else if (st.drag.kind === 'resize') {
       const h = st.drag.handle || 'se'
       const ratio = st.drag.origW / Math.max(1, st.drag.origH)
@@ -4019,7 +4334,7 @@
       it.fy = Math.round(top)
       it.fw = Math.round(nw)
       it.fh = Math.round(nh)
-      recomputeAndDraw()
+      scheduleLayoutDraw()
     }
   }
 
@@ -4033,6 +4348,7 @@
     if (!st.drag) return
     const d = st.drag
     st.drag = null
+    st.activePenHandle = null
     st.guides = []
     st.distances = []
     st.measureSnapPt = null
@@ -4107,8 +4423,13 @@
         pushHistory(`绘制${ANNO_META[d.anno.type]?.label || '标注'}`)
         renderList()
       }
-    } else if ((d.kind === 'move-anno' || d.kind === 'move-loupe-src' || d.kind === 'move-zoombox-src' || d.kind === 'move-curve-ctrl' || d.kind === 'move-callout-tail' || d.kind === 'move-poly-pt' || d.kind === 'move-measure-end' || d.kind === 'rotate-anno' || d.kind === 'resize-anno') && d.moved) {
-      pushHistory('移动标注')
+    } else if ((d.kind === 'move-anno' || d.kind === 'move-loupe-src' || d.kind === 'move-zoombox-src' || d.kind === 'move-curve-ctrl' || d.kind === 'move-line-end' || d.kind === 'move-pen-node' || d.kind === 'move-pen-in' || d.kind === 'move-pen-out' || d.kind === 'move-callout-tail' || d.kind === 'move-poly-pt' || d.kind === 'move-measure-end' || d.kind === 'rotate-anno' || d.kind === 'resize-anno') && d.moved) {
+      const histLabel = (d.kind === 'move-pen-node' || d.kind === 'move-pen-in' || d.kind === 'move-pen-out')
+        ? '调整钢笔路径'
+        : d.kind === 'move-line-end'
+          ? '调整端点'
+          : '移动标注'
+      pushHistory(histLabel)
     } else if (d.kind === 'swap' && d.moved) {
       const pt = canvasPoint(e)
       const target = hitBox(pt)
@@ -5468,6 +5789,57 @@
       const pt = canvasPoint(e)
       const tol = Math.max(12, 14 / (st.viewScale || 1))
       const curSelA = st.annotations.find((x) => x.id === st.selAnnoId && !x.locked && x.visible !== false)
+      if (curSelA?.type === 'pen' && C.hitPenHandle) {
+        const ph = C.hitPenHandle(pt, curSelA, tol)
+        if (ph && ph.kind === 'node') {
+          const nodes = curSelA.nodes || []
+          const idx = ph.idx
+          const n = nodes[idx]
+          if (n) {
+            const isSmooth = Math.hypot((n.inX ?? n.x) - n.x, (n.inY ?? n.y) - n.y) > 1.5
+              || Math.hypot((n.outX ?? n.x) - n.x, (n.outY ?? n.y) - n.y) > 1.5
+            if (isSmooth) {
+              n.inX = n.x
+              n.inY = n.y
+              n.outX = n.x
+              n.outY = n.y
+            } else {
+              const prev = idx > 0 ? nodes[idx - 1] : (curSelA.closed && nodes.length > 2 ? nodes[nodes.length - 1] : null)
+              const next = idx < nodes.length - 1 ? nodes[idx + 1] : (curSelA.closed && nodes.length > 2 ? nodes[0] : null)
+              if (prev && next) {
+                const tx = next.x - prev.x
+                const ty = next.y - prev.y
+                const tLen = Math.hypot(tx, ty) || 1
+                const ux = tx / tLen
+                const uy = ty / tLen
+                const dPrev = Math.hypot(n.x - prev.x, n.y - prev.y) * 0.28
+                const dNext = Math.hypot(next.x - n.x, next.y - n.y) * 0.28
+                n.inX = Math.round(n.x - ux * dPrev)
+                n.inY = Math.round(n.y - uy * dPrev)
+                n.outX = Math.round(n.x + ux * dNext)
+                n.outY = Math.round(n.y + uy * dNext)
+              } else if (next) {
+                const dx = (next.x - n.x) * 0.28
+                const dy = (next.y - n.y) * 0.28
+                n.outX = Math.round(n.x + dx)
+                n.outY = Math.round(n.y + dy)
+                n.inX = Math.round(n.x - dx)
+                n.inY = Math.round(n.y - dy)
+              } else if (prev) {
+                const dx = (n.x - prev.x) * 0.28
+                const dy = (n.y - prev.y) * 0.28
+                n.inX = Math.round(n.x - dx)
+                n.inY = Math.round(n.y - dy)
+                n.outX = Math.round(n.x + dx)
+                n.outY = Math.round(n.y + dy)
+              }
+            }
+            pushHistory('切换钢笔节点平滑/尖角')
+            recomputeAndDraw()
+            return
+          }
+        }
+      }
       if (curSelA && (curSelA.type === 'blueprint' || curSelA.type === 'polyline') && C.findNearestSegmentInsert) {
         const ins = C.findNearestSegmentInsert(pt, curSelA, tol)
         if (ins) {
@@ -6639,7 +7011,13 @@
         }
       }
     }
-    cv.addEventListener('pointerleave', () => { $('cEyePreview')?.classList.add('hidden'); if (st.measureSnapPt) { st.measureSnapPt = null; st.guides = []; recomputeAndDraw() } })
+    cv.addEventListener('pointerleave', () => {
+      $('cEyePreview')?.classList.add('hidden')
+      let dirty = false
+      if (st.hoverPenHandle) { st.hoverPenHandle = null; dirty = true }
+      if (st.measureSnapPt) { st.measureSnapPt = null; st.guides = []; dirty = true }
+      if (dirty) scheduleDraw()
+    })
 
     renderStylePresets()
     renderVectorStamps()

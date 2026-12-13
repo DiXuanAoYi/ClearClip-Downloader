@@ -98,11 +98,22 @@ const HANDLERS = {
   'cc-cmd-exec': async (m, sender) => {
     const tab = sender?.tab || (await api.tabs.query({ active: true, currentWindow: true }))[0]
     const cmd = String(m.cmd || '')
-    if (cmd === 'collage') return (await api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') }), {})
-    if (cmd === 'openTabStash' || cmd === 'openLater') return (await openTabStashPage(), {})
+    const adjacent = (url) => {
+      const opts = { url }
+      if (tab && typeof tab.index === 'number') {
+        opts.index = tab.index + 1
+        if (tab.windowId != null) opts.windowId = tab.windowId
+      }
+      return api.tabs.create(opts)
+    }
+    if (cmd === 'collage') return (await adjacent(api.runtime.getURL('overview.html?collage=1')), {})
+    if (cmd === 'openTabStash' || cmd === 'openLater') return (await openTabStashPage('', tab || null), {})
     if (cmd === 'stashWindow') return { ...(await stashTabs({ scope: 'window' })) }
-    if (cmd === 'openHighlights') return (await api.tabs.create({ url: api.runtime.getURL('highlights.html') }), {})
-    if (cmd === 'openOptions') return (await api.tabs.create({ url: api.runtime.getURL('options.html') }), {})
+    if (cmd === 'openHighlights') return (await adjacent(api.runtime.getURL('highlights.html')), {})
+    if (cmd === 'openOptions') {
+      const h = m.hash ? `#${String(m.hash).replace(/^#/, '')}` : ''
+      return (await adjacent(api.runtime.getURL(`options.html${h}`)), {})
+    }
     if (cmd === 'transbox') return (await openTransBox(tab || null, ''), {})
     if (!tab) throw new Error('找不到当前标签页')
     if (cmd === 'overview') await openOverview(tab)
@@ -286,9 +297,9 @@ const HANDLERS = {
   // 视频画布被跨域污染时，用浏览器对可见区域的截图代替（只在用户点了截图之后）
   'cc-capture': async (_m, sender) => ({ dataUrl: await api.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' }) }),
   // 标签收纳（Tab Stash）：多范围收起、批量节流打开、窗口预览、快照、全屏工作台与 AI 智能分类
-  'cc-tabstash': async (m) => {
+  'cc-tabstash': async (m, sender) => {
     const op = String(m.op || '')
-    if (op === 'open-page') return (await openTabStashPage(m.hash || ''), {})
+    if (op === 'open-page') return (await openTabStashPage(m.hash || '', sender?.tab || null), {})
     if (op === 'preview') return await getWindowPreview()
     if (op === 'stash') return await stashTabs(m)
     if (op === 'batch-open') return await batchOpenTabs(m)

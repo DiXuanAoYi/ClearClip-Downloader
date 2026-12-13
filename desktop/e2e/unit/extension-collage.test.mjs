@@ -268,4 +268,52 @@ const imgs = [
   assert.ok(ws.minY + ws.height > 1200)
 }
 
+// ---- 钢笔路径锚点/控制杆与矢量端点命中检测（含旋转与色卡引线）
+{
+  const penA = {
+    id: 'p1',
+    type: 'pen',
+    nodes: [
+      { x: 100, y: 100, inX: 100, inY: 100, outX: 140, outY: 100 },
+      { x: 200, y: 150, inX: 192, inY: 150, outX: 208, outY: 150 },
+    ],
+  }
+  // 展开的 out/in 杆优先于锚点命中
+  assert.deepEqual(plain(C.hitPenHandle({ x: 140, y: 100 }, penA, 12)), { kind: 'out', idx: 0 })
+  assert.deepEqual(plain(C.hitPenHandle({ x: 192, y: 150 }, penA, 12)), { kind: 'in', idx: 1 })
+  // 重合的尖角杆不遮挡锚点本身
+  assert.deepEqual(plain(C.hitPenHandle({ x: 100, y: 100 }, penA, 12)), { kind: 'node', idx: 0 })
+  assert.equal(C.hitPenHandle({ x: 500, y: 500 }, penA, 12), null)
+
+  // 旋转 90° 的钢笔路径逆旋转命中
+  const rotPen = {
+    id: 'p2',
+    type: 'pen',
+    rot: 90,
+    nodes: [
+      { x: 100, y: 100, inX: 100, inY: 100, outX: 100, outY: 100 },
+      { x: 200, y: 100, inX: 200, inY: 100, outX: 200, outY: 100 },
+    ],
+  }
+  const rb = C.annotationBounds(rotPen)
+  const rcx = rb.x + rb.w / 2
+  const rcy = rb.y + rb.h / 2
+  const rotNode0 = C.rotatePointAround({ x: 100, y: 100 }, rcx, rcy, 90)
+  assert.deepEqual(plain(C.hitPenHandle(rotNode0, rotPen, 12)), { kind: 'node', idx: 0 })
+
+  // 直线/箭头/双向箭头/括弧/曲线箭头起终点命中
+  for (const type of ['line', 'arrow', 'doubleArrow', 'brace', 'measure', 'curveArrow']) {
+    const la = { id: 'l1', type, x: 50, y: 60, x2: 250, y2: 180, cx: 150, cy: 90 }
+    assert.equal(C.hitLineEndpoint({ x: 52, y: 62 }, la, 14), 'start')
+    assert.equal(C.hitLineEndpoint({ x: 248, y: 179 }, la, 14), 'end')
+    assert.equal(C.hitLineEndpoint({ x: 150, y: 120 }, la, 14), null)
+  }
+
+  // 色卡与说明标注引线端点命中
+  const swOn = { id: 's1', type: 'colorSwatch', x: 100, y: 100, w: 160, h: 54, tailX: 40, tailY: 80, showLeader: true }
+  const swOff = { ...swOn, showLeader: false }
+  assert.equal(C.hitCalloutTail({ x: 42, y: 81 }, swOn, 14), true)
+  assert.equal(C.hitCalloutTail({ x: 42, y: 81 }, swOff, 14), false)
+}
+
 console.log('extension-collage: ok')

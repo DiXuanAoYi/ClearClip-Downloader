@@ -9,6 +9,9 @@
   let activeCatId = ''
   let activeTag = ''
   let searchQ = ''
+  let openFilter = 'all' // 'all' | 'open' | 'closed'
+  let openTabMap = new Map() // canonUrlKey -> { id, windowId, url }
+  let openRefreshTimer = null
   let activeFmt = 'md'
   let editingId = ''
   const selectedIds = new Set()
@@ -50,6 +53,51 @@
     }
   }
 
+  async function refreshOpenTabs() {
+    const next = new Map()
+    try {
+      const tabs = await api.tabs.query({})
+      for (const t of tabs || []) {
+        if (!t?.url || !ccTabStash.isStashableUrl(t.url)) continue
+        const info = { id: t.id, windowId: t.windowId, url: t.url }
+        const k1 = ccTabStash.canonUrlKey(t.url)
+        if (k1 && !next.has(k1)) next.set(k1, info)
+        if (typeof cleanUrl === 'function') {
+          try {
+            const k2 = ccTabStash.canonUrlKey(cleanUrl(t.url).url)
+            if (k2 && !next.has(k2)) next.set(k2, info)
+          } catch {}
+        }
+      }
+    } catch {}
+    openTabMap = next
+  }
+
+  function scheduleRefreshOpenTabs() {
+    clearTimeout(openRefreshTimer)
+    openRefreshTimer = setTimeout(async () => {
+      await refreshOpenTabs()
+      renderTopStats()
+      renderList()
+    }, 150)
+  }
+
+  async function focusOrOpenItem(it) {
+    const openTab = openTabMap.get(it.key)
+    if (openTab) {
+      try {
+        await api.tabs.update(openTab.id, { active: true })
+        if (openTab.windowId != null) await api.windows?.update(openTab.windowId, { focused: true }).catch(() => {})
+        return true
+      } catch {
+        // 标签可能刚被关闭，回退到新建
+        await refreshOpenTabs()
+      }
+    }
+    await api.tabs.create({ url: it.url })
+    return false
+  }
+
   function getVisibleItems() {
     if (activeView === 'snapshots') return []
     return ccTabStash.queryItems(state, {
@@ -57,12 +105,16 @@
       catId: activeCatId,
       tag: activeTag,
       q: searchQ,
+      openFilter: activeView === 'trash' ? 'all' : openFilter,
+      openKeys: new Set(openTabMap.keys()),
     })
   }
 
   function renderTopStats() {
     const total = state.items.length
+    const openCount = state.items.filter((it) => openTabMap.has(it.key)).length
     $('statTotal').textContent = total
+    if ($('statOpen')) $('statOpen').textContent = openCount
     $('statRam').textContent = ccTabStash.estimateSavedMemory(total).label
     $('staleDaysLbl').textContent = state.prefs.staleDays
     $('cntAll').textContent = total
@@ -264,8 +316,9 @@
 
     const catById = new Map(state.categories.map((c) => [c.id, c]))
     for (const it of list) {
+      const openTab = !isTrash ? openTabMap.get(it.key) : null
       const card = document.createElement('div')
-      card.className = 'ts-item' + (selectedIds.has(it.id) ? ' selected' : '')
+      card.className = 'ts-item' + (selectedIds.has(it.id) ? ' selected' : '') + (openTab ? ' is-open' : '')
       card.draggable = !isTrash
 
       if (!isTrash) {
@@ -326,12 +379,24 @@
       link.target = '_blank'
       link.rel = 'noopener noreferrer'
       link.textContent = it.title || it.url
-      link.onclick = async () => {
+      link.onclick = async (e) => {
+        if (!isTrash && openTab) {
+          e.preventDefault()
+          await focusOrOpenItem(it)
+          await persist(ccTabStash.markOpened(state, [it.id], { burnAfterOpen: state.prefs.burnAfterOpen }))
+          return
+        }
         if (!isTrash) {
           await persist(ccTabStash.markOpened(state, [it.id], { burnAfterOpen: state.prefs.burnAfterOpen }))
         }
       }
       titleRow.append(link)
+      if (openTab) {
+        const openTag = document.createElement('span')
+        openTag.className = 'ts-badge-open'
+        openTag.textContent = '● 已打开'
+        titleRow.append(openTag)
+      }
       if (!isTrash && ccTabStash.isStaleItem(it, state.prefs.staleDays)) {
         const staleTag = document.createElement('span')
         staleTag.className = 'tag hot'
@@ -387,8 +452,9 @@
         const openBtn = document.createElement('button')
         openBtn.className = 'sec small'
         openBtn.textContent = '打开'
+        if (openTab) openBtn.title = '切换到已打开的标签页'
         openBtn.onclick = async () => {
-          await api.tabs.create({ url: it.url })
+          await focusOrOpenItem(it)
           await persist(ccTabStash.markOpened(state, [it.id], { burnAfterOpen: state.prefs.burnAfterOpen }))
         }
         const editBtn = document.createElement('button')
@@ -487,6 +553,14 @@
 
   $('btnClearTag').onclick = () => { activeTag = ''; renderAll() }
   $('searchInput').oninput = (e) => { searchQ = e.target.value; renderList() }
+  document.querySelectorAll('#openFilterGroup button[data-open]').forEach((btn) => {
+    btn.onclick = () => {
+      openFilter = btn.dataset.open || 'all'
+      document.querySelectorAll('#openFilterGroup button[data-open]').forEach((b) => b.classList.toggle('on', b === btn))
+      selectedIds.clear()
+      renderList()
+    }
+  })
 
   $('btnNewCat').onclick = async () => {
     const name = prompt('请输入新分类名称：')
@@ -767,9 +841,19 @@
     })
   }
 
+  // 监听浏览器标签页变化，实时更新“已打开”状态
+  if (api.tabs?.onCreated) api.tabs.onCreated.addListener(scheduleRefreshOpenTabs)
+  if (api.tabs?.onRemoved) api.tabs.onRemoved.addListener(scheduleRefreshOpenTabs)
+  if (api.tabs?.onUpdated) {
+    api.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+      if (changeInfo.url || changeInfo.status === 'complete') scheduleRefreshOpenTabs()
+    })
+  }
+
   // 启动初始化（支持 #cat=xxx 深链）
   async function boot() {
     state = await ccTabStash.loadState()
+    await refreshOpenTabs()
     const m = location.hash.match(/cat=([^&]+)/)
     if (m) {
       const cid = decodeURIComponent(m[1])

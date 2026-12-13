@@ -501,16 +501,19 @@ const ccTabStash = (() => {
     return now - ref >= staleDays * 86400 * 1000
   }
 
-  /** 查询条目（支持智能视图 all / stale / trash、分类、标签、关键词）。 */
-  function queryItems(state, { view = 'all', catId = '', tag = '', q = '', now = Date.now() } = {}) {
+  /** 查询条目（支持智能视图 all / stale / trash、分类、标签、关键词、已打开/未打开筛选）。 */
+  function queryItems(state, { view = 'all', catId = '', tag = '', q = '', now = Date.now(), openFilter = 'all', openKeys = null } = {}) {
     const base = normalizeState(state, null, now)
     const source = view === 'trash' ? base.trash : base.items
     const query = String(q || '').trim().toLowerCase()
     const tagLower = String(tag || '').trim().toLowerCase()
+    const openSet = openKeys && typeof openKeys.has === 'function' ? openKeys : Array.isArray(openKeys) ? new Set(openKeys) : null
     return source.filter((it) => {
       if (view === 'stale' && !isStaleItem(it, base.prefs.staleDays, now)) return false
       if (view === 'category' && catId && it.catId !== catId) return false
       if (tagLower && !(it.tags || []).some((t) => t.toLowerCase() === tagLower)) return false
+      if (openSet && openFilter === 'open' && !openSet.has(it.key)) return false
+      if (openSet && openFilter === 'closed' && openSet.has(it.key)) return false
       if (query) {
         const hay = `${it.title} ${it.url} ${it.host} ${it.note} ${it.tabGroup} ${(it.tags || []).join(' ')}`.toLowerCase()
         if (!hay.includes(query)) return false

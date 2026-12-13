@@ -23,8 +23,9 @@ async function safeRun(fn, fallback, where = 'safe') {
 }
 
 async function getConfig() {
-  const c = await api.storage.local.get(['port', 'token', 'device', 'autoSync', 'syncSites', 'lastSync'])
+  const c = await api.storage.local.get(['port', 'token', 'device', 'autoSync', 'syncSites', 'syncSitesOff', 'lastSync'])
   c.syncSites = c.syncSites || []
+  c.syncSitesOff = c.syncSitesOff || []
   c.autoSync = c.autoSync !== false // 默认开启
   c.lastSync = c.lastSync || {}
   if (!c.device) {
@@ -32,6 +33,12 @@ async function getConfig() {
     await api.storage.local.set({ device: c.device })
   }
   return c
+}
+
+/** 某网站是否开启了登录状态变化自动同步（默认对所有正常网站开启，用户在 syncSitesOff 里明确取消才排除）。 */
+function isSiteAutoSync(c, site) {
+  if (!site || !c?.autoSync) return false
+  return !(c.syncSitesOff || []).includes(site)
 }
 
 async function call(path, body) {

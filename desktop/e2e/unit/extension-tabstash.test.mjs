@@ -213,3 +213,26 @@ test('later.js 的 saveLater 在存在 ccTabStash 时同步回写并保留分类
   assert.equal(after.items[0].note, '已同步')
   assert.equal(after.items[0].seen, true)
 })
+
+test('queryItems 支持 openFilter（all / open / closed）按浏览器已打开标签筛选', () => {
+  const now = 1765000000000
+  let st = S.normalizeState(null, null, now)
+  st = S.addItems(
+    st,
+    [
+      { url: 'https://example.com/open-1/', title: 'Open 1' },
+      { url: 'https://example.com/open-2#sec', title: 'Open 2' },
+      { url: 'https://example.com/closed-1', title: 'Closed 1' },
+    ],
+    { now },
+  ).state
+
+  const openKeys = new Set([S.canonUrlKey('https://example.com/open-1'), S.canonUrlKey('https://example.com/open-2')])
+  assert.equal(S.queryItems(st, { openFilter: 'all', openKeys }).length, 3)
+  const opened = S.queryItems(st, { openFilter: 'open', openKeys })
+  assert.equal(opened.length, 2)
+  assert.deepEqual([...opened.map((x) => x.title).sort()], ['Open 1', 'Open 2'])
+  const closed = S.queryItems(st, { openFilter: 'closed', openKeys })
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].title, 'Closed 1')
+})

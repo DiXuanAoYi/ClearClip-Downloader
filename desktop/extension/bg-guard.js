@@ -102,7 +102,7 @@ const ccGuard = (() => {
     'cc-fetch-sub': { fields: { url: req(S(2048)) } },
     'cc-app-lang': {},
     'cc-open-highlights': {},
-    'cc-cmd-exec': { fields: { cmd: req(S(32)) } },
+    'cc-cmd-exec': { fields: { cmd: req(S(32)), hash: S(64) } },
     'cc-videocache': { fields: { op: req(S(16)), url: S(LIMITS.URL), payload: J(LIMITS.VCACHE_JSON) } },
     'cc-vocab': {
       fields: {

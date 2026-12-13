@@ -227,23 +227,9 @@ pub fn find_ready_model(data_dir: &Path, preferred: &str) -> Option<&'static str
     None
 }
 
-pub fn build_cli_args(data_dir: &Path, id: &str, wav: &Path, lang: &str, threads: usize) -> AppResult<(PathBuf, Vec<String>)> {
+fn append_model_args(data_dir: &Path, id: &str, lang: &str, args: &mut Vec<String>) -> AppResult<()> {
     let def = def_of(id).ok_or_else(|| AppError::invalid(format!("未知本地 ASR 模型：{id}")))?;
-    let bin =
-        crate::ml::sensevoice::find_bin(data_dir).ok_or_else(|| AppError::invalid("未找到 sherpa-onnx 运行库，请在「设置 → AI → 语音转文字」中下载安装。"))?;
-    let vad = vad_path(data_dir);
-    if !vad.is_file() {
-        return Err(AppError::invalid("缺少 Silero VAD 模型，请在「设置 → AI → 语音转文字」中重新下载模型。"));
-    }
     let dir = model_dir(data_dir, id);
-    let mut args = vec![
-        format!("--silero-vad-model={}", vad.display()),
-        "--silero-vad-threshold=0.5".into(),
-        "--silero-vad-min-silence-duration=0.35".into(),
-        "--silero-vad-min-speech-duration=0.25".into(),
-        "--silero-vad-max-speech-duration=10".into(),
-        format!("--num-threads={}", threads.max(1)),
-    ];
     match def.arch {
         Arch::SenseVoice => {
             let m = find_file_in(&dir, &["model.int8.onnx", "model.onnx"]).ok_or_else(|| AppError::invalid("缺少 SenseVoice 模型文件"))?;
@@ -276,56 +262,113 @@ pub fn build_cli_args(data_dir: &Path, id: &str, wav: &Path, lang: &str, threads
             args.push(format!("--tokens={}", tok.display()));
         }
     }
+    Ok(())
+}
+
+pub fn build_cli_args(data_dir: &Path, id: &str, wav: &Path, lang: &str, threads: usize) -> AppResult<(PathBuf, Vec<String>)> {
+    let _ = def_of(id).ok_or_else(|| AppError::invalid(format!("未知本地 ASR 模型：{id}")))?;
+    let bin =
+        crate::ml::sensevoice::find_bin(data_dir).ok_or_else(|| AppError::invalid("未找到 sherpa-onnx 运行库，请在「设置 → AI → 语音转文字」中下载安装。"))?;
+    let vad = vad_path(data_dir);
+    if !vad.is_file() {
+        return Err(AppError::invalid("缺少 Silero VAD 模型，请在「设置 → AI → 语音转文字」中重新下载模型。"));
+    }
+    let mut args = vec![
+        format!("--silero-vad-model={}", vad.display()),
+        "--silero-vad-threshold=0.5".into(),
+        "--silero-vad-min-silence-duration=0.35".into(),
+        "--silero-vad-min-speech-duration=0.25".into(),
+        "--silero-vad-max-speech-duration=10".into(),
+        format!("--num-threads={}", threads.max(1)),
+    ];
+    append_model_args(data_dir, id, lang, &mut args)?;
     args.push(wav.to_string_lossy().into_owned());
     Ok((bin, args))
 }
 
-/// 统一执行本机 `sherpa-onnx` 推理并解析带时间戳的句子。
-pub async fn recognize_sherpa<F: Fn() -> bool>(data_dir: &Path, id: &str, wav: &Path, lang: &str, canceled: F) -> AppResult<Vec<Cue>> {
-    let threads = std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2);
-    let (bin, args) = build_cli_args(data_dir, id, wav, lang, threads)?;
-    let mut cmd = tokio::process::Command::new(&bin);
-    cmd.args(&args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+/// 构造不带 VAD 的 `sherpa-onnx-offline` 参数：用于已由实时分句切好的短语音，跳过二次加载与执行 Silero VAD。
+pub fn build_offline_cli_args(data_dir: &Path, id: &str, wav: &Path, lang: &str, threads: usize) -> AppResult<Option<(PathBuf, Vec<String>)>> {
+    let Some(bin) = crate::ml::sensevoice::find_offline_bin(data_dir) else {
+        return Ok(None);
+    };
+    let mut args = vec![format!("--num-threads={}", threads.max(1))];
+    append_model_args(data_dir, id, lang, &mut args)?;
+    args.push(wav.to_string_lossy().into_owned());
+    Ok(Some((bin, args)))
+}
+
+/// 解析 `sherpa-onnx-offline` 输出中的 JSON 行（`{"text": "...", ...}`）。
+pub fn parse_offline_text(output: &str) -> String {
+    let mut parts = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(t) = v.get("text").and_then(|x| x.as_str()) {
+                let clean = crate::ml::sensevoice::strip_tags(t);
+                if !clean.is_empty() {
+                    parts.push(clean);
+                }
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+async fn run_sherpa_cmd<F: Fn() -> bool>(bin: &Path, args: &[String], canceled: F) -> AppResult<String> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
     if let Some(dir) = bin.parent() {
         cmd.current_dir(dir);
     }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn().map_err(|e| AppError::msg(format!("无法启动本地语音识别程序：{e}")))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut s) = stdout {
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
+    let child = cmd.spawn().map_err(|e| AppError::msg(format!("无法启动本地语音识别程序：{e}")))?;
+    let waiting = child.wait_with_output();
+    tokio::pin!(waiting);
+    let out = loop {
+        tokio::select! {
+            r = &mut waiting => break r.map_err(|e| AppError::msg(format!("等待识别进程失败：{e}")))?,
+            () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                if canceled() {
+                    return Err(AppError::msg("canceled"));
+                }
+            }
         }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(mut s) = stderr {
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let status = loop {
-        if canceled() {
-            let _ = child.kill().await;
-            return Err(AppError::msg("canceled"));
-        }
-        if let Some(s) = child.try_wait().map_err(|e| AppError::msg(format!("等待识别进程失败：{e}")))? {
-            break s;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     };
-    let out = out_task.await.unwrap_or_default();
-    let err = err_task.await.unwrap_or_default();
-    if !status.success() {
-        let tail = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
-        return Err(AppError::msg(format!("本机语音识别失败（退出码 {:?}）：{tail}", status.code())));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let tail = stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+        return Err(AppError::msg(format!("本机语音识别失败（退出码 {:?}）：{tail}", out.status.code())));
     }
-    let combined = format!("{out}\n{err}");
+    Ok(format!("{stdout}\n{stderr}"))
+}
+
+/// 统一执行本机 `sherpa-onnx` 推理并解析带时间戳的句子。
+pub async fn recognize_sherpa<F: Fn() -> bool>(data_dir: &Path, id: &str, wav: &Path, lang: &str, canceled: F) -> AppResult<Vec<Cue>> {
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(6)).unwrap_or(2);
+    let (bin, args) = build_cli_args(data_dir, id, wav, lang, threads)?;
+    let combined = run_sherpa_cmd(&bin, &args, canceled).await?;
     Ok(crate::ml::sensevoice::parse_segments(&combined))
+}
+
+/// 单句实时语音快速识别：优先调用不带 VAD 的 `sherpa-onnx-offline`（跳过二次 VAD 显著降延迟），
+/// 不可用时回退到 `sherpa-onnx-vad-with-offline-asr`。
+pub async fn recognize_sherpa_utterance<F: Fn() -> bool>(data_dir: &Path, id: &str, wav: &Path, lang: &str, canceled: F) -> AppResult<String> {
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(6)).unwrap_or(2);
+    if let Some((bin, args)) = build_offline_cli_args(data_dir, id, wav, lang, threads)? {
+        let combined = run_sherpa_cmd(&bin, &args, canceled).await?;
+        return Ok(parse_offline_text(&combined));
+    }
+    let cues = recognize_sherpa(data_dir, id, wav, lang, canceled).await?;
+    Ok(cues.iter().flat_map(|c| c.lines.iter()).map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
 fn read_ver(dir: &Path) -> String {
@@ -548,5 +591,11 @@ mod tests {
         let list = list_models(&tmp);
         assert_eq!(list.len(), 4);
         assert!(list.iter().all(|m| !m.installed));
+    }
+
+    #[test]
+    fn parses_offline_json_output_and_strips_tags() {
+        let out = "Creating recognizer...\nlive_audio_1.wav\n{\"lang\":\"<|zh|>\",\"text\":\"<|zh|><|NEUTRAL|>你好，世界！\",\"timestamps\":[]}\n----\nElapsed seconds: 0.12\n";
+        assert_eq!(parse_offline_text(out), "你好，世界！");
     }
 }

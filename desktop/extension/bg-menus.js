@@ -81,7 +81,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
       const r = await stashTabs({ scope: 'window' })
       notify('已收起当前窗口标签页', r.empty ? '当前窗口没有可收起的网页' : `收纳 ${r.added + r.merged} 页，关闭 ${r.closed} 页（约释放 ${r.savedMem.label} 内存）`)
     } else if (id === 'cc-stash-open') {
-      await openTabStashPage()
+      await openTabStashPage('', tab)
     } else if (id === 'cc-copy-clean' || id === 'cc-copy-clean-link') {
       const r = await copyCleanLink(tab, id === 'cc-copy-clean' ? (tab?.url || info.pageUrl || '') : info.linkUrl)
       if (r.via === 'ok') await flashBadge(tab?.id, true)

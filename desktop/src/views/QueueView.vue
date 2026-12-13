@@ -216,17 +216,48 @@ const speedPlan = computed(() => {
   }
 })
 
+function hasSegments(t: TaskSnapshot) {
+  return !!(t.segments && t.segments.length > 1 && t.total && t.total > 0 && t.status !== 'done' && t.status !== 'failed')
+}
+
+function segStyle(seg: { start: number; end: number; done: number }, total: number) {
+  const left = (seg.start / total) * 100
+  const maxW = ((seg.end - seg.start + 1) / total) * 100
+  const width = Math.min(maxW, (seg.done / total) * 100)
+  return { left: `${left}%`, width: `${Math.max(0, width)}%` }
+}
+
+function segTrackStyle(seg: { start: number; end: number }, total: number) {
+  const left = (seg.start / total) * 100
+  const width = ((seg.end - seg.start + 1) / total) * 100
+  return { left: `${left}%`, width: `${Math.max(0, width)}%` }
+}
+
 function detail(t: TaskSnapshot) {
-  if (t.note) return t.note
   switch (t.status) {
-    case 'running':
-      return [t.total ? `${formatBytes(t.received)} / ${formatBytes(t.total)}` : formatBytes(t.received), formatSpeed(t.speed), formatEta(t.received, t.total, t.speed)]
+    case 'running': {
+      // 合并/后处理等非下载阶段直接显示步骤提示；下载阶段始终优先显示当前下载量、总量与速度
+      if (t.note && t.step && t.step !== 'download') return t.note
+      const segTag = t.segments && t.segments.length > 1 ? `${t.segments.length} 线程分段` : ''
+      const metrics = [
+        t.total ? `${formatBytes(t.received)} / ${formatBytes(t.total)}` : formatBytes(t.received),
+        formatSpeed(t.speed),
+        formatEta(t.received, t.total, t.speed),
+        segTag,
+        t.note || '',
+      ]
         .filter(Boolean)
         .join(' · ')
+      return metrics || t.note || '正在连接…'
+    }
     case 'queued':
-      return t.startAt && t.startAt * 1000 > Date.now() ? `定时 ${formatDateTime(t.startAt)} 开始` : '排队中'
+      return t.note || (t.startAt && t.startAt * 1000 > Date.now() ? `定时 ${formatDateTime(t.startAt)} 开始` : '排队中')
     case 'paused':
-      return t.received ? `已下载 ${formatBytes(t.received)}，继续时从断点开始` : '已暂停'
+      if (t.received) {
+        const size = t.total ? `${formatBytes(t.received)} / ${formatBytes(t.total)}` : formatBytes(t.received)
+        return `已下载 ${size}，继续时从断点开始`
+      }
+      return t.note || '已暂停'
     case 'failed':
       return t.error ?? '下载失败'
     case 'done':
@@ -284,7 +315,21 @@ async function run<A extends unknown[]>(fn: (...args: A) => Promise<unknown>, ..
             <div v-else class="dthumb tcover" />
             <div class="info grow">
               <div class="name ellipsis" :title="`${fileNameOf(t.filePath) || t.title}（作品：${t.title}）`"><span v-if="t.batchSeq" class="seq mono">#{{ t.batchSeq }}</span> {{ fileNameOf(t.filePath) || t.title }} <span class="mute">· {{ t.assetLabel }}</span> <span v-if="t.listName" class="chip" :title="`来自列表：${t.listName}`">{{ t.listName }}</span></div>
-              <div class="dprog" :class="t.status === 'failed' ? 'red' : t.status === 'paused' || t.status === 'queued' || t.status === 'canceled' ? 'amber' : ''"><i :style="{ width: (t.status === 'failed' ? 100 : percent(t)) + '%' }" /></div>
+              <div
+                class="dprog"
+                :class="[
+                  t.status === 'failed' ? 'red' : t.status === 'paused' || t.status === 'queued' || t.status === 'canceled' ? 'amber' : '',
+                  hasSegments(t) ? 'segmented' : '',
+                  t.status === 'running' && !t.total ? 'indeterminate' : '',
+                ]"
+                :title="hasSegments(t) ? `分段下载：共 ${t.segments!.length} 段` : undefined"
+              >
+                <template v-if="hasSegments(t)">
+                  <span v-for="(seg, idx) in t.segments" :key="'t' + idx" class="seg-slot" :style="segTrackStyle(seg, t.total!)" />
+                  <i v-for="(seg, idx) in t.segments" :key="'f' + idx" class="seg-fill" :style="segStyle(seg, t.total!)" />
+                </template>
+                <i v-else :style="{ width: (t.status === 'failed' ? 100 : t.status === 'running' && !t.total ? 35 : percent(t)) + '%' }" />
+              </div>
               <div class="meta">
                 <small class="mono detail ellipsis selectable" :title="detail(t)">{{ detail(t) }}</small>
                 <div class="tags">

@@ -179,7 +179,6 @@
           <button id="saveMd" class="sec">保存为 Markdown</button>
           <button id="clipText" class="sec">摘录选中文字</button>
         </div>
-        <label class="row" style="margin-top:6px"><input id="capEditMode" type="checkbox" /> 截图后自动进入标注 / 打码编辑台</label>
       </div>
     </section>
   </div>
@@ -207,6 +206,7 @@
   </div>
 
   <div id="settings" class="hidden">
+    <button id="openOptionsCenter" type="button" style="margin-bottom:8px">打开完整设置中心（AI / 功能开关 / 备份）↗</button>
     <button id="permSetBtn" class="sec hidden">授权访问网页</button>
     <p id="setupHint" class="mute hidden"><b>还差一步：</b>填好下面的端口和访问令牌，右键菜单和发送按钮才能使用。</p>
     <h2>连接</h2>
@@ -215,14 +215,11 @@
     <label>访问令牌（X-Token）</label><input id="token" type="password" />
     <button id="save">保存并测试</button>
 
-    <h2>摘录</h2>
+    <h2>摘录与通知</h2>
     <label>存进清影摘录的字数上限（0 = 不限制）</label><input id="noteLimit" type="number" min="0" step="1000" placeholder="0" />
     <p class="mute">用于“存为笔记”、视频摘要“存进清影的摘录”等。默认不限制；填了数字，超出的部分会被截掉。</p>
-
-    <h2>功能开关</h2>
-    <p class="mute">“常驻”表示在你打开的每个网页里运行，默认关闭；“无页面注入”的功能只在后台和弹窗里工作。</p>
-    <div id="featureList"></div>
     <label class="row"><input id="notifyDone" type="checkbox" /> 下载完成时弹出通知</label>
+    <p class="mute">功能总开关、截图行为与配置备份请前往 <a class="lnk" href="options.html#features" target="_blank">设置中心 ↗</a> 管理。</p>
 
     <h2>网页翻译</h2>
     <p class="mute">整页双语对照、单击 Ctrl 翻译鼠标指着的段落、选中文字用划词工具条的“翻译”（多个服务对比）、输入框里连按三次空格翻译。只翻译看得见的段落，翻过的内容会缓存在本机。</p>
@@ -244,9 +241,7 @@
     <textarea id="svcPrompt_clearclip" rows="2" placeholder="给大模型的额外要求，如：保留专有名词原文；语气口语化（最多 500 字，可留空）"></textarea>
     <div class="row"><label class="row"><input id="svcOn_google" type="checkbox" /> 谷歌翻译</label><select id="svcLang_google"></select></div>
     <div class="row"><label class="row"><input id="svcOn_custom" type="checkbox" /> 自定义接口（OpenAI 兼容）</label><select id="svcLang_custom"></select></div>
-    <input id="svcUrl_custom" type="text" placeholder="接口地址，如 https://api.deepseek.com 或 http://localhost:11434/v1" />
-    <input id="svcKey_custom" type="password" autocomplete="off" placeholder="密钥（本机 Ollama 之类可留空；只存在这个浏览器里）" />
-    <input id="svcModel_custom" type="text" placeholder="模型名，如 deepseek-chat / gpt-4o-mini / qwen2.5:7b" />
+    <div class="mute" style="margin:2px 0 4px">接口地址、密钥与模型请在 <a class="lnk" href="options.html#ai" target="_blank">设置中心 → AI 与连接 ↗</a> 统一配置，视频摘要与网页翻译共用。</div>
     <textarea id="svcPrompt_custom" rows="2" placeholder="给这个模型的额外要求（可留空，最多 500 字）"></textarea>
     <div class="row"><label class="row"><input id="svcOn_deeplx" type="checkbox" /> DeepLX / DeepL</label><select id="svcLang_deeplx"></select></div>
     <input id="svcUrl_deeplx" type="text" placeholder="接口地址，如 http://localhost:1188/translate（DeepLX）" />
@@ -300,7 +295,7 @@
 
     <h2>自动同步 Cookie</h2>
     <label class="row"><input id="autoSync" type="checkbox" /> 开启自动同步</label>
-    <p class="mute">开启后，下面列出的网站登录状态变化时，或清影提示“需要登录”时，扩展会自动把这个网站的 Cookie 同步给清影，每个网站最多 5 分钟一次。只同步列表里的网站。</p>
+    <p class="mute">开启后，默认对所有已授权网站生效：点“发送当前页面”或登录状态变化时自动把 Cookie 同步给清影（每站最多 5 分钟一次）。可在弹窗里对单个网站取消勾选以排除。</p>
     <div id="sites" class="mute"></div>
 
     <h2>规则与名单</h2>

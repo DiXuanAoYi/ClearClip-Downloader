@@ -10,47 +10,48 @@ async function loadSettings() {
   $('token').value = c.token || ''
   $('noteLimit').value = Number((await api.storage.local.get('noteLimit')).noteLimit) || 0
   $('setupHint').classList.toggle('hidden', !!(c.port && c.token))
-  const features = await getFeatures()
   const box = $('featureList')
-  box.innerHTML = ''
-  let group = ''
-  for (const f of FEATURES) {
-    if (f.group !== group) {
-      group = f.group
-      const h = document.createElement('div')
-      h.className = 'mute grp'
-      h.textContent = FEATURE_GROUPS[group]
-      box.append(h)
+  if (box) {
+    const features = await getFeatures()
+    box.innerHTML = ''
+    let group = ''
+    for (const f of FEATURES) {
+      if (f.group !== group) {
+        group = f.group
+        const h = document.createElement('div')
+        h.className = 'mute grp'
+        h.textContent = FEATURE_GROUPS[group]
+        box.append(h)
+      }
+      const row = document.createElement('label')
+      row.className = 'sw'
+      const text = document.createElement('div')
+      const n = document.createElement('div')
+      n.className = 'n'
+      n.textContent = f.name
+      text.append(n)
+      if (f.desc) {
+        const d = document.createElement('div')
+        d.className = 'mute'
+        d.textContent = f.desc
+        text.append(d)
+      }
+      const tag = document.createElement('span')
+      tag.className = f.tag.startsWith('常驻') ? 'tag hot' : 'tag'
+      tag.textContent = f.tag
+      const cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.checked = features[f.id]
+      cb.onchange = async () => {
+        if (cb.checked && f.tag.startsWith('常驻') && !(await ccPerms.hasSites())) await grantSites()
+        const cur = await getFeatures()
+        cur[f.id] = cb.checked
+        await api.storage.local.set({ features: cur })
+        msg(cb.checked ? `已开启：${f.name}` : `已关闭：${f.name}`, 'ok')
+      }
+      row.append(text, tag, cb)
+      box.append(row)
     }
-    const row = document.createElement('label')
-    row.className = 'sw'
-    const text = document.createElement('div')
-    const n = document.createElement('div')
-    n.className = 'n'
-    n.textContent = f.name
-    text.append(n)
-    if (f.desc) {
-      const d = document.createElement('div')
-      d.className = 'mute'
-      d.textContent = f.desc
-      text.append(d)
-    }
-    const tag = document.createElement('span')
-    tag.className = f.tag.startsWith('常驻') ? 'tag hot' : 'tag'
-    tag.textContent = f.tag
-    const cb = document.createElement('input')
-    cb.type = 'checkbox'
-    cb.checked = features[f.id]
-    cb.onchange = async () => {
-      // 在网页里常驻的功能要“访问所有网页”权限：开启时申请（必须是第一步）；拒绝也照常保存开关，只是暂时不生效
-      if (cb.checked && f.tag.startsWith('常驻') && !(await ccPerms.hasSites())) await grantSites()
-      const cur = await getFeatures()
-      cur[f.id] = cb.checked
-      await api.storage.local.set({ features: cur })
-      msg(cb.checked ? `已开启：${f.name}` : `已关闭：${f.name}`, 'ok')
-    }
-    row.append(text, tag, cb)
-    box.append(row)
   }
   const { notifyDone = true, engines = '' } = await api.storage.local.get(['notifyDone', 'engines'])
   $('notifyDone').checked = notifyDone
@@ -122,9 +123,9 @@ async function loadTransCfg() {
   $('svcPrompt_clearclip').value = c.services.clearclip?.prompt || ''
   $('svcUrl_deeplx').value = c.services.deeplx?.url || ''
   $('svcKey_deeplx').value = c.services.deeplx?.key || ''
-  $('svcUrl_custom').value = c.services.custom?.url || ''
-  $('svcKey_custom').value = c.services.custom?.key || ''
-  $('svcModel_custom').value = c.services.custom?.model || ''
+  if ($('svcUrl_custom')) $('svcUrl_custom').value = c.services.custom?.url || ''
+  if ($('svcKey_custom')) $('svcKey_custom').value = c.services.custom?.key || ''
+  if ($('svcModel_custom')) $('svcModel_custom').value = c.services.custom?.model || ''
   $('svcPrompt_custom').value = c.services.custom?.prompt || ''
   $('trExclude').value = (c.exclude || []).join('\n')
   $('trCss').value = c.customCss || ''
@@ -148,6 +149,7 @@ $('openTransBox').onclick = async () => {
   window.close()
 }
 $('saveTrans').onclick = async () => {
+  const prevCustom = ccTrans.normalizeCfg((await api.storage.local.get('transCfg')).transCfg).services?.custom || {}
   await saveTransCfg({
     target: $('trTarget2').value,
     engine: $('trEngine').value,
@@ -164,7 +166,13 @@ $('saveTrans').onclick = async () => {
           target: $(`svcLang_${eng}`).value,
           prompt: eng === 'clearclip' ? $('svcPrompt_clearclip').value : eng === 'custom' ? $('svcPrompt_custom').value : '',
           ...(eng === 'deeplx' ? { url: $('svcUrl_deeplx').value, key: $('svcKey_deeplx').value } : {}),
-          ...(eng === 'custom' ? { url: $('svcUrl_custom').value, key: $('svcKey_custom').value, model: $('svcModel_custom').value } : {}),
+          ...(eng === 'custom'
+            ? {
+                url: $('svcUrl_custom') ? $('svcUrl_custom').value : prevCustom.url || '',
+                key: $('svcKey_custom') ? $('svcKey_custom').value : prevCustom.key || '',
+                model: $('svcModel_custom') ? $('svcModel_custom').value : prevCustom.model || '',
+              }
+            : {}),
         },
       ]),
     ),

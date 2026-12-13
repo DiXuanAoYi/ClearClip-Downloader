@@ -297,7 +297,13 @@ pub async fn single(
             file.write_all(&chunk).await.map_err(|e| DlError::Io(format!("写入失败：{e}")))?;
             received += chunk.len() as u64;
             on_progress(received, total, meta);
-            opts.throttle(chunk.len()).await;
+            tokio::select! {
+                _ = opts.throttle(chunk.len()) => {}
+                c = wait_ctrl(ctrl) => {
+                    let _ = file.flush().await;
+                    return Err(DlError::from_ctrl(c));
+                }
+            }
         }
         file.flush().await.map_err(|e| DlError::Io(format!("写入失败：{e}")))?;
         if let Some(t) = total {
@@ -368,11 +374,9 @@ async fn segmented(
 ) -> Result<u64, SegError> {
     let Some(total) = meta.total else { return Err(SegError::Mismatch) };
     if file_len(part) != total {
-        // 预分配；已有进度但文件大小不对时，进度作废
-        if part.exists() {
-            for s in &mut meta.segments {
-                s.done = 0;
-            }
+        // 预分配；文件缺失或大小不对时，所有分段进度必须清零，避免跳过未写入区间导致全零损坏文件
+        for s in &mut meta.segments {
+            s.done = 0;
         }
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(part).map_err(|e| DlError::Io(format!("无法创建文件：{e}")))?;
         f.set_len(total).map_err(|e| DlError::Io(format!("无法预分配文件：{e}")))?;
@@ -390,8 +394,11 @@ async fn segmented(
         let mut stop = stop_rx.clone();
         let permits = permits.clone();
         set.spawn(async move {
-            // 并行连接数有限制时，其余的分段排队等位置
-            let _permit = permits.acquire_owned().await.map_err(|_| SegError::Dl(DlError::Other("分段调度已关闭".into())))?;
+            // 并行连接数有限制时，其余的分段排队等位置；同时监听暂停/取消信号
+            let _permit = tokio::select! {
+                p = permits.acquire_owned() => p.map_err(|_| SegError::Dl(DlError::Other("分段调度已关闭".into())))?,
+                c = wait_ctrl(&mut stop) => return Err(SegError::Dl(DlError::from_ctrl(c))),
+            };
             run_segment(&client, &req, &part, i, &state, validator.as_deref(), &mut stop, &opts).await
         });
     }
@@ -402,6 +409,7 @@ async fn segmented(
     };
     let mut result: Result<(), SegError> = Ok(());
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             joined = set.join_next() => match joined {
@@ -489,7 +497,13 @@ async fn run_segment(
         file.write_all(&chunk[..take]).await.map_err(|e| DlError::Io(format!("写入失败：{e}")))?;
         remaining -= take as u64;
         state.lock().unwrap_or_else(|e| e.into_inner())[i].done += take as u64;
-        opts.throttle(take).await;
+        tokio::select! {
+            _ = opts.throttle(take) => {}
+            c = wait_ctrl(stop) => {
+                let _ = file.flush().await;
+                return Err(SegError::Dl(DlError::from_ctrl(c)));
+            }
+        }
     }
     file.flush().await.map_err(|e| DlError::Io(e.to_string()))?;
     if remaining > 0 {

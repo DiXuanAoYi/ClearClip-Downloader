@@ -35,22 +35,43 @@ async function renderSync() {
   const c = await getConfig()
   const site = await tabSite()
   $('syncInfo').textContent = site && c.lastSync[site] ? `${site} 上次同步：${timeAgo(c.lastSync[site])}` : ''
-  $('autoSite').checked = !!site && c.autoSync && c.syncSites.includes(site)
+  $('autoSite').checked = !!site && isSiteAutoSync(c, site)
   $('autoSite').disabled = !site
   $('autoSync').checked = !!c.autoSync
   $('sites').innerHTML = ''
-  if (!c.syncSites.length) $('sites').textContent = `自动同步${c.autoSync ? '已开启' : '未开启'}，但名单还是空的，所以暂时不会同步任何网站。到要同步的网站页面打开扩展，勾选“登录状态变化时自动同步此网站”，它就会出现在这里。`
-  for (const s of c.syncSites) {
+  const offList = c.syncSitesOff || []
+  const syncedSites = [...new Set([...c.syncSites, ...Object.keys(c.lastSync || {})])].filter((s) => !offList.includes(s))
+  if (!syncedSites.length && !offList.length) {
+    $('sites').textContent = c.autoSync
+      ? '自动同步已默认开启：所有已授权网站在发送页面或登录状态变化时都会自动同步。'
+      : '自动同步已关闭。开启后将默认对所有已授权网站生效。'
+    return
+  }
+  for (const s of syncedSites) {
     const row = document.createElement('div')
     const name = document.createElement('span')
     name.textContent = c.lastSync[s] ? `${s}（${timeAgo(c.lastSync[s])}同步）` : s
     const del = document.createElement('a')
-    del.textContent = '移除'
+    del.textContent = '暂停本站'
     del.onclick = async () => {
-      await api.storage.local.set({ syncSites: c.syncSites.filter((x) => x !== s) })
+      const nextOff = [...new Set([...offList, s])]
+      await api.storage.local.set({ syncSitesOff: nextOff, syncSites: c.syncSites.filter((x) => x !== s) })
       renderSync()
     }
     row.append(name, del)
+    $('sites').append(row)
+  }
+  for (const s of offList) {
+    const row = document.createElement('div')
+    const name = document.createElement('span')
+    name.textContent = `${s}（已关闭自动同步）`
+    const restore = document.createElement('a')
+    restore.textContent = '恢复同步'
+    restore.onclick = async () => {
+      await api.storage.local.set({ syncSitesOff: offList.filter((x) => x !== s) })
+      renderSync()
+    }
+    row.append(name, restore)
     $('sites').append(row)
   }
 }

@@ -744,8 +744,9 @@ html:not(.dark) .el-button.pz-strong:not(.is-disabled) {
   flex-wrap: wrap;
 }
 
-/* 进度条（自己画的）：青色；.amber 暂停 / 排队；.red 失败 */
+/* 进度条（自己画的）：青色；.amber 暂停 / 排队；.red 失败；.segmented 多分段并行进度 */
 .dprog {
+  position: relative;
   height: 6px;
   border-radius: 999px;
   background: var(--cc-inset);
@@ -758,6 +759,32 @@ html:not(.dark) .el-button.pz-strong:not(.is-disabled) {
   background: var(--cc-cyan);
   box-shadow: 0 0 10px var(--cc-cyan);
   transition: width 0.25s;
+}
+.dprog.segmented .seg-slot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid var(--cc-panel);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.dprog.segmented .seg-slot:last-of-type {
+  border-right: 0;
+}
+.dprog.segmented .seg-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  transition: width 0.2s linear;
+}
+.dprog.indeterminate i {
+  position: relative;
+  animation: cc-indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes cc-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
 }
 .dprog.amber i {
   background: var(--cc-amber);

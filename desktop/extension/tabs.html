@@ -18,6 +18,7 @@
     </div>
     <div class="ts-stats">
       <span class="ts-pill"><i class="dot ok"></i>已收纳 <b id="statTotal">0</b> 页</span>
+      <span class="ts-pill ts-pill-open"><i class="dot ok"></i>已打开 <b id="statOpen">0</b> 页</span>
       <span class="ts-pill">⚡ 估算省 <b id="statRam">0 MB</b></span>
       <button id="syncPill" class="sec small ts-pill-btn" title="配置本地目录实时同步">📁 本地目录：未绑定</button>
     </div>
@@ -81,6 +82,11 @@
       <div class="card ts-toolbar">
         <div class="ts-search-row">
           <input id="searchInput" type="search" placeholder="搜索标题、网址、域名、备注或 #标签…" />
+          <div id="openFilterGroup" class="ts-open-filter" role="group" aria-label="按打开状态筛选">
+            <button type="button" data-open="all" class="on">全部</button>
+            <button type="button" data-open="open">已打开</button>
+            <button type="button" data-open="closed">未打开</button>
+          </div>
           <select id="openModeSel" title="批量打开方式">
             <option value="group">批量打开：还原为 Chrome 标签组</option>
             <option value="current">批量打开：当前窗口（分批节流）</option>

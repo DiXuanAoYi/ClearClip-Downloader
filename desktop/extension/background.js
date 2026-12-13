@@ -122,7 +122,7 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 })
 
-// ---------- 自动同步 Cookie：勾选的网站登录状态变化时（Cookie 变化后安静 10 秒）同步给清影。默认关闭。----------
+// ---------- 自动同步 Cookie：默认对所有已授权网站开启（用户在 syncSitesOff 取消勾选的除外），Cookie 变化后安静 10 秒同步给清影。----------
 
 const MIN_INTERVAL = 5 * 60 * 1000
 const COOKIE_QUIET_MS = 10000
@@ -139,16 +139,16 @@ bindCookieWatch()
 
 async function onCookieChanged({ cookie }) {
   const c = await getConfig()
-  if (!c.autoSync || !c.syncSites.length) return
+  if (!c.autoSync) return
   const site = registrable(cookie.domain.replace(/^\./, ''))
-  if (!c.syncSites.includes(site)) return
+  if (!isSiteAutoSync(c, site)) return
   // 去抖：Cookie 安静 10 秒后同步。待办存进存储并设了 alarm，后台被回收也不会丢
   ccDefer.schedule(`cookie-sync:${site}`, COOKIE_QUIET_MS).catch((e) => console.warn('schedule cookie sync failed', e))
 }
 
 ccDefer.on('cookie-sync', async (site) => {
   const now = await getConfig()
-  if (!site || Date.now() - (now.lastSync[site] || 0) < MIN_INTERVAL) return
+  if (!site || !isSiteAutoSync(now, site) || Date.now() - (now.lastSync[site] || 0) < MIN_INTERVAL) return
   try {
     await syncCookies(`https://${site}/`, '', true)
   } catch {

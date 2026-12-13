@@ -68,13 +68,29 @@ async function runOnPage(action) {
   if (!r?.ok) return msg(r?.error || '没有完成', 'err')
   window.close()
 }
-$('openOverview').onclick = () => runOnPage('overview')
-const openCollageTab = () => {
-  api.tabs.create({ url: api.runtime.getURL('overview.html?collage=1') })
+async function openAdjacentExtPage(relUrl) {
+  const tab = await currentTab()
+  const opts = { url: api.runtime.getURL(relUrl) }
+  if (tab && typeof tab.index === 'number') {
+    opts.index = tab.index + 1
+    if (tab.windowId != null) opts.windowId = tab.windowId
+  }
+  await api.tabs.create(opts)
   window.close()
 }
+$('openOverview').onclick = () => runOnPage('overview')
+const openCollageTab = () => openAdjacentExtPage('overview.html?collage=1')
 if ($('openCollage')) $('openCollage').onclick = openCollageTab
 if ($('openCollageTools')) $('openCollageTools').onclick = openCollageTab
+if ($('openOptionsCenter')) $('openOptionsCenter').onclick = () => openAdjacentExtPage('options.html')
+for (const a of document.querySelectorAll('a[href="tabs.html"]')) {
+  a.addEventListener('click', async (e) => {
+    e.preventDefault()
+    const r = await api.runtime.sendMessage({ type: 'cc-tabstash', op: 'open-page' }).catch(() => null)
+    if (r?.ok) window.close()
+    else await openAdjacentExtPage('tabs.html')
+  })
+}
 if ($('wakeApp')) {
   $('wakeApp').onclick = async () => {
     msg('正在唤起清影桌面端… 若浏览器问“要打开清影吗”，请勾选“始终允许”并点打开')
@@ -105,9 +121,10 @@ $('autoSite').onchange = async () => {
   if (!site) return
   const c = await getConfig()
   const sites = c.syncSites.filter((s) => s !== site)
+  const off = c.syncSitesOff.filter((s) => s !== site)
   if ($('autoSite').checked) {
     sites.push(site)
-    await api.storage.local.set({ syncSites: sites, autoSync: true })
+    await api.storage.local.set({ syncSites: sites, syncSitesOff: off, autoSync: true })
     // 勾选时先同步一次
     try {
       const tab = await currentTab()
@@ -117,7 +134,8 @@ $('autoSite').onchange = async () => {
       msg(`已开启自动同步。本次同步失败：${e.message}`, 'err')
     }
   } else {
-    await api.storage.local.set({ syncSites: sites })
+    off.push(site)
+    await api.storage.local.set({ syncSites: sites, syncSitesOff: off })
     msg('已关闭此网站的自动同步')
   }
   renderSync()
@@ -134,11 +152,32 @@ $('autoSync').onchange = async () => {
 }
 
 $('send').onclick = async () => {
+  // 在用户点击手势内优先确保 Cookie 权限（用户拒绝也绝不阻断发送）
+  const preSite = siteOfUrl(curUrl)
+  let cookiePermOk = false
+  if (preSite) {
+    cookiePermOk = await ccPerms.request(ccPerms.cookieRequest(preSite)).catch(() => false)
+  }
   const tab = await currentTab()
   if (!tab?.url?.startsWith('http')) return msg('当前页面不能发送', 'err')
+  const site = siteOfUrl(tab.url)
+  if (site) {
+    const c = await getConfig()
+    const patch = { autoSync: true }
+    if (c.syncSitesOff.includes(site)) patch.syncSitesOff = c.syncSitesOff.filter((s) => s !== site)
+    if (!c.syncSites.includes(site)) patch.syncSites = [...c.syncSites, site]
+    await api.storage.local.set(patch).catch(() => {})
+    renderSync()
+  }
   msg('发送中…')
   const doSend = async () => {
-    const synced = await firstTimeSync(tab.url)
+    let synced = null
+    if (cookiePermOk || (site && (await ccPerms.hasCookies(site)))) {
+      synced = await syncCookies(tab.url, '', true).catch((e) => {
+        logErr('send syncCookies', e)
+        return null
+      })
+    }
     const st = await streamForPage(tab)
     if (st && !st.item) return { err: '这个网站要先在页面里把视频播放起来，扩展才能识别到视频流；播放后再点“发送当前页面”。' }
     const r = st ? await sendUrl(sniffedPayload(st.item, tab.url, tab.title)) : await sendUrl(await tidyUrl(tab.url))
@@ -157,6 +196,7 @@ $('send').onclick = async () => {
       out = await doSend()
     }
     if (out.err) return msg(out.err, 'err')
+    if (out.synced) renderSync()
     msg(out.r.state === 'pending_pair' ? '第一次使用：请在电脑上点“允许”完成配对' : (out.synced ? `已发送（已自动同步 ${out.synced.site} 登录状态）` : '已发送，清影会开始解析下载'), 'ok')
   } catch (e) {
     msg(e.message, 'err')
@@ -260,7 +300,7 @@ function flashToast(text) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), 1600)
 }
 // 设置类的存储项变了（点了开关、选了下拉、保存了设置）：右下角提示一下，免得不知道生效没有
-const WATCH = ['transCfg', 'features', 'videoCfg', 'audioCfg', 'siteRules', 'writeCfg', 'vsumPrefs', 'pausedUntil', 'noteLimit', 'appLang', 'autoSync', 'syncSites', 'engines']
+const WATCH = ['transCfg', 'features', 'videoCfg', 'audioCfg', 'siteRules', 'writeCfg', 'vsumPrefs', 'pausedUntil', 'noteLimit', 'appLang', 'autoSync', 'syncSites', 'syncSitesOff', 'engines']
 api.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && WATCH.some((k) => k in ch)) flashToast('✓ 已保存，马上生效')
 })

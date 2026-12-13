@@ -146,6 +146,14 @@ pub fn section_plan(spec: &JobSpec, meta: &JobMeta) -> Option<Clip> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SegmentProgress {
+    pub start: u64,
+    pub end: u64,
+    pub done: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
     pub id: i64,
     pub platform: String,
@@ -183,6 +191,9 @@ pub struct TaskSnapshot {
     pub batch_seq: Option<u32>,
     /// 所属列表的名字（从列表展开下载的任务才有）
     pub list_name: Option<String>,
+    /// 分段下载各分片的实时进度（仅分段 HTTP 下载时有值）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<SegmentProgress>,
 }
 
 struct Entry {
@@ -374,6 +385,7 @@ pub fn restore(app: &AppHandle) {
             snap.received = received;
             snap.total = row.total.map(|t| t as u64);
             snap.resumable = meta.inputs.first().and_then(|m| m.resumable);
+            snap.segments = segments_for_job(&meta);
             snap.error = row.error;
             snap.finished_at = row.finished_at;
             if status == TaskStatus::Paused && received > 0 {
@@ -423,7 +435,35 @@ fn snapshot_for(id: i64, media: &MediaInfo, spec: &JobSpec, path: &str, status: 
         batch_id: spec.batch.as_ref().map(|b| b.id.clone()),
         batch_seq: spec.batch.as_ref().map(|b| b.seq),
         list_name: spec.list.clone(),
+        segments: Vec::new(),
     }
+}
+
+fn segments_for_input(meta: &ResumeMeta, done_before: u64) -> Vec<SegmentProgress> {
+    if meta.segments.is_empty() {
+        return Vec::new();
+    }
+    meta.segments
+        .iter()
+        .map(|s| SegmentProgress {
+            start: done_before + s.start,
+            end: done_before + s.end,
+            done: s.done,
+        })
+        .collect()
+}
+
+fn segments_for_job(meta: &JobMeta) -> Vec<SegmentProgress> {
+    let mut done_before = 0u64;
+    for m in &meta.inputs {
+        if !m.segments.is_empty() {
+            return segments_for_input(m, done_before);
+        }
+        if let Some(t) = m.total {
+            done_before += t;
+        }
+    }
+    Vec::new()
 }
 
 /// 根据选中的资源 ID 组成任务：无声视频轨自动带上它的音频轨，合并成一个任务。
@@ -686,6 +726,7 @@ pub fn schedule(app: &AppHandle) {
             e.snap.status = TaskStatus::Running;
             e.snap.error = None;
             e.snap.error_kind = None;
+            e.snap.note = None;
             let _ = e.ctrl.send_replace(CTRL_RUN);
             running.push(platform);
             to_start.push(e.snap.id);
@@ -1004,7 +1045,7 @@ async fn download_all_inputs(
     };
     let start_len: u64 = (0..count).map(|i| input_received(&parts[i], &meta.inputs[i])).sum();
     if start_len > 0 {
-        set_note(app, id, Some(&format!("从 {} 处继续下载", human_bytes(start_len))));
+        task_log(st, id, format!("从 {} 处继续下载", human_bytes(start_len)));
     }
 
     let mut outcome: Result<u64, DlError> = Ok(0);
@@ -1334,42 +1375,96 @@ pub fn clip_chapters(chapters: &[Chapter], clip: Option<&Clip>) -> Vec<Chapter> 
         .collect()
 }
 
-/// 进度上报：限制频率、计算速度、定期写入数据库。
+/// 进度上报：限制频率、平滑计算速度、同步分段进度、定期写入数据库。
 struct Reporter {
     app: AppHandle,
     st: Arc<AppState>,
     id: i64,
     i: usize,
     done_before: u64,
-    baseline: Option<(Instant, u64)>,
+    emitted_any: bool,
+    last_emit: Instant,
+    samples: std::collections::VecDeque<(Instant, u64)>,
+    last_speed: u64,
     last_persist: Instant,
 }
 
 impl Reporter {
     fn new(app: &AppHandle, st: &Arc<AppState>, id: i64, i: usize, done_before: u64) -> Self {
-        Reporter { app: app.clone(), st: st.clone(), id, i, done_before, baseline: None, last_persist: Instant::now() }
+        let now = Instant::now();
+        Reporter {
+            app: app.clone(),
+            st: st.clone(),
+            id,
+            i,
+            done_before,
+            emitted_any: false,
+            last_emit: now,
+            samples: std::collections::VecDeque::with_capacity(16),
+            last_speed: 0,
+            last_persist: now,
+        }
     }
 
     fn update(&mut self, received: u64, total: Option<u64>, speed: Option<u64>, meta_now: Option<&ResumeMeta>) {
+        self.push_update(received, total, speed, meta_now, false);
+    }
+
+    fn flush(&mut self, received: u64, total: Option<u64>, meta_now: Option<&ResumeMeta>) {
+        self.push_update(received, total, None, meta_now, true);
+    }
+
+    fn push_update(&mut self, received: u64, total: Option<u64>, speed: Option<u64>, meta_now: Option<&ResumeMeta>, force: bool) {
         let now = Instant::now();
-        let (t0, b0) = *self.baseline.get_or_insert((now, received));
-        let elapsed = now.duration_since(t0);
-        if elapsed < Duration::from_millis(250) && Some(received) != total {
+        let is_first = !self.emitted_any;
+        let is_done = total.is_some() && Some(received) == total;
+        if !force && !is_first && !is_done && now.duration_since(self.last_emit) < Duration::from_millis(200) {
             return;
         }
-        let speed = speed.unwrap_or_else(|| (received.saturating_sub(b0) as f64 / elapsed.as_secs_f64().max(0.001)) as u64);
-        self.baseline = Some((now, received));
-        let save = self.last_persist.elapsed() >= PERSIST_EVERY;
+        // 使用约 2.5 秒滑动窗口平滑计算速度，避免 250ms 抖动导致速度归零或瞬间飙高
+        let window = Duration::from_millis(2500);
+        if self.samples.back().is_some_and(|&(_, prev)| received < prev) {
+            self.samples.clear();
+        }
+        self.samples.push_back((now, received));
+        while self.samples.len() > 2 && now.duration_since(self.samples[0].0) > window {
+            self.samples.pop_front();
+        }
+        let computed_speed = if let Some(s) = speed {
+            s
+        } else if let Some(&(t0, b0)) = self.samples.front() {
+            let dt = now.duration_since(t0).as_secs_f64();
+            if dt >= 0.15 {
+                (received.saturating_sub(b0) as f64 / dt) as u64
+            } else {
+                self.last_speed
+            }
+        } else {
+            0
+        };
+        self.last_speed = computed_speed;
+        self.emitted_any = true;
+        self.last_emit = now;
+
+        let save = force || self.last_persist.elapsed() >= PERSIST_EVERY;
         if save {
             self.last_persist = now;
         }
         let (i, done_before, st) = (self.i, self.done_before, &self.st);
         let snap = with_entry(st, self.id, |e| {
+            let prev_received = e.snap.received;
             e.snap.received = done_before + received;
-            e.snap.total = total.map(|t| done_before + t);
-            e.snap.speed = speed;
+            if let Some(t) = total {
+                e.snap.total = Some(done_before + t);
+            }
+            e.snap.speed = computed_speed;
+            // 下载已有进展时清掉重试/续传等临时提示，避免遮挡下载量与速度
+            if e.snap.step.as_deref() == Some("download") && (e.snap.received > prev_received || computed_speed > 0) {
+                e.snap.note = None;
+            }
             if let Some(m) = meta_now {
                 e.snap.resumable = m.resumable;
+                e.snap.segments = segments_for_input(m, done_before);
                 if e.meta.inputs.len() > i {
                     e.meta.inputs[i] = m.clone();
                 }
@@ -1432,10 +1527,16 @@ async fn download_input(
                 Protocol::Http => {
                     let req = build_request(st, media, &asset);
                     let client = st.net.clients_for(&settings.network, &asset.url).map_err(|e| DlError::Other(e.message))?.download;
-                    http_engine::download(&client, &req, part, &mut meta.inputs[i], rx, opts, |received, total, meta_now| {
+                    let r = http_engine::download(&client, &req, part, &mut meta.inputs[i], rx, opts, |received, total, meta_now| {
                         reporter.update(received, total, None, Some(meta_now))
                     })
-                    .await
+                    .await;
+                    let got = input_received(part, &meta.inputs[i]);
+                    if let Ok(size) = &r {
+                        meta.inputs[i].total = Some(*size);
+                    }
+                    reporter.flush(got, meta.inputs[i].total, Some(&meta.inputs[i]));
+                    r
                 }
                 Protocol::Hls => {
                     let req = build_request(st, media, &asset);
@@ -1581,7 +1682,10 @@ async fn download_input(
                 task_log(st, id, format!("服务器返回 HTTP {code}，下载地址可能已过期"));
                 set_note(app, id, Some("下载地址已过期，正在重新解析…"));
                 let ctx = st.parse_ctx(settings);
-                let fresh = providers::resolve_url(&ctx, &media.source_url).await.map_err(|e| DlError::Other(format!("下载地址已过期，重新解析失败：{e}")))?;
+                let fresh = tokio::select! {
+                    r = providers::resolve_url(&ctx, &media.source_url) => r.map_err(|e| DlError::Other(format!("下载地址已过期，重新解析失败：{e}")))?,
+                    c = wait_ctrl(rx) => return Err(DlError::from_ctrl(c)),
+                };
                 for k in 0..spec.inputs.len() {
                     if let Some(a) = fresh.asset(&spec.inputs[k].id) {
                         spec.inputs[k] = a.clone();
@@ -1592,7 +1696,7 @@ async fn download_input(
                 let note = if asset.protocol == Protocol::Hls {
                     "已获取新地址，继续下载剩余分片".to_string()
                 } else if keep_part_after_refresh(st, settings, media, &spec.inputs[i], part, &mut meta.inputs[i]).await {
-                    format!("已获取新地址，从 {} 处继续", human_bytes(file_len(part)))
+                    format!("已获取新地址，从 {} 处继续", human_bytes(input_received(part, &meta.inputs[i])))
                 } else {
                     "已获取新地址，文件已变化，从头下载".to_string()
                 };
@@ -1812,6 +1916,7 @@ fn finish(app: &AppHandle, st: &AppState, id: i64, outcome: Result<u64, DlError>
                         e.snap.status = TaskStatus::Done;
                         e.snap.received = size;
                         e.snap.total = Some(size);
+                        e.snap.segments.clear();
                         e.snap.finished_at = Some(db::now());
                         // 隐私模式：不进媒体库、不写 nfo / info.json，也不触发后续的自动规则
                         if !private {
@@ -1864,6 +1969,7 @@ fn finish(app: &AppHandle, st: &AppState, id: i64, outcome: Result<u64, DlError>
                 e.snap.status = TaskStatus::Canceled;
                 if !settings.keep_part_on_cancel {
                     e.snap.received = 0;
+                    e.snap.segments.clear();
                     for p in &leftovers {
                         remove_part(p);
                     }
@@ -2140,6 +2246,7 @@ pub fn resume(app: &AppHandle, id: i64) {
             e.snap.status = TaskStatus::Queued;
             e.snap.error = None;
             e.snap.error_kind = None;
+            e.snap.note = None;
             persist(&st, e);
         }
     });
@@ -2344,6 +2451,7 @@ pub fn resume_all(app: &AppHandle) {
             e.snap.status = TaskStatus::Queued;
             e.snap.error = None;
             e.snap.error_kind = None;
+            e.snap.note = None;
             persist(&st, e);
         }
     }
