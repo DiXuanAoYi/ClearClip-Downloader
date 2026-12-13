@@ -240,6 +240,17 @@ const HANDLERS = {
   },
   // 视频画布被跨域污染时，用浏览器对可见区域的截图代替（只在用户点了截图之后）
   'cc-capture': async (_m, sender) => ({ dataUrl: await api.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' }) }),
+  // 标签收纳（Tab Stash）：多范围收起、批量节流打开、窗口预览、快照、全屏工作台与 AI 智能分类
+  'cc-tabstash': async (m) => {
+    const op = String(m.op || '')
+    if (op === 'open-page') return (await openTabStashPage(m.hash || ''), {})
+    if (op === 'preview') return await getWindowPreview()
+    if (op === 'stash') return await stashTabs(m)
+    if (op === 'batch-open') return await batchOpenTabs(m)
+    if (op === 'snapshot') return await takeWindowSnapshot(m.reason || 'manual')
+    if (op === 'ai-categorize') return await aiCategorizeItems(m.itemIds || [])
+    throw new Error('未知的标签收纳操作')
+  },
 }
 
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {

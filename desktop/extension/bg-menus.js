@@ -21,8 +21,10 @@ async function buildMenus() {
   add({ id: 'cc-link', title: '发送此链接到清影', contexts: ['link'] })
   add({ id: 'cc-media', title: '发送此视频 / 音频 / 图片到清影', contexts: ['video', 'image', 'audio'] })
   if (f.readLater) {
-    add({ id: 'cc-later', title: '稍后看（存进清影的待看列表）', contexts: ['page'] })
-    add({ id: 'cc-later-link', title: '把此链接加入稍后看', contexts: ['link'] })
+    add({ id: 'cc-later', title: '收纳当前页（标签收纳 / 稍后看）', contexts: ['page'] })
+    add({ id: 'cc-later-link', title: '把此链接加入标签收纳', contexts: ['link'] })
+    add({ id: 'cc-stash-window', title: '收起当前窗口全部标签页', contexts: ['page'] })
+    add({ id: 'cc-stash-open', title: '打开标签收纳工作台', contexts: ['page'] })
   }
   if (f.cleanLink) {
     add({ id: 'cc-copy-clean', title: '复制干净的链接', contexts: ['page'] })
@@ -64,9 +66,14 @@ api.contextMenus.onClicked.addListener(async (info, tab) => {
     else if (id === 'cc-later' || id === 'cc-later-link') {
       const url = id === 'cc-later' ? tab.url : info.linkUrl
       const r = await addLater({ url, title: id === 'cc-later' ? tab.title : info.selectionText || '', icon: id === 'cc-later' ? tab.favIconUrl : '' })
-      if (r.invalid) throw new Error('这个地址不能加入稍后看')
-      notify(r.added ? '已加入稍后看' : '稍后看里已经有了', '在扩展弹窗的“稍后看”标签里查看')
+      if (r.invalid) throw new Error('这个地址不能加入标签收纳')
+      notify(r.added ? '已加入标签收纳' : '标签收纳里已经有了', '在扩展弹窗“标签收纳”或工作台里查看')
       await flashBadge(tab?.id, true)
+    } else if (id === 'cc-stash-window') {
+      const r = await stashTabs({ scope: 'window' })
+      notify('已收起当前窗口标签页', r.empty ? '当前窗口没有可收起的网页' : `收纳 ${r.added + r.merged} 页，关闭 ${r.closed} 页（约释放 ${r.savedMem.label} 内存）`)
+    } else if (id === 'cc-stash-open') {
+      await openTabStashPage()
     } else if (id === 'cc-copy-clean' || id === 'cc-copy-clean-link') {
       const r = await copyCleanLink(tab, id === 'cc-copy-clean' ? tab.url : info.linkUrl)
       if (r.via === 'ok') await flashBadge(tab?.id, true)
@@ -128,6 +135,24 @@ api.commands?.onCommand.addListener(async (cmd) => {
     }
     return
   }
+  if (cmd === 'stash-window') {
+    try {
+      if (!(await getFeatures()).readLater) return
+      const r = await stashTabs({ scope: 'window' })
+      notify('已收起当前窗口标签页', r.empty ? '当前窗口没有可收起的网页' : `收纳 ${r.added + r.merged} 页，关闭 ${r.closed} 页（约释放 ${r.savedMem.label} 内存）`)
+    } catch (e) {
+      notify('收起标签页失败', e.message)
+    }
+    return
+  }
+  if (cmd === 'open-tab-stash') {
+    try {
+      await openTabStashPage()
+    } catch (e) {
+      notify('无法打开标签收纳工作台', e.message)
+    }
+    return
+  }
   if (cmd !== 'toggle-vsum') return
   try {
     if (!(await getFeatures()).vsum) return
@@ -140,7 +165,7 @@ api.commands?.onCommand.addListener(async (cmd) => {
 
 // ---------- 扩展的用户数据同步到清影（笔记、高亮、本地导入的字幕）：进清影的备份；新装扩展时自动取回 ----------
 
-const EXT_KEYS = ['vsumNotes', 'hlData', 'vsumLocal']
+const EXT_KEYS = ['vsumNotes', 'hlData', 'vsumLocal', 'tabStash']
 function pushExtDataSoon() {
   ccDefer.schedule('ext-push', 15000).catch((e) => console.warn('schedule ext push failed', e))
 }

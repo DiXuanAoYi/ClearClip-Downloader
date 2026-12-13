@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>清影 · 标签收纳工作台</title>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="tabs.css" />
+</head>
+<body class="ts-body">
+  <header class="ts-top">
+    <div class="ts-brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <b>清影 · 标签收纳工作台</b>
+        <div class="mute" style="font-size:11.5px">分类收纳网页释放内存 · 支持批量节流打开、本地纯文本导出与目录同步</div>
+      </div>
+    </div>
+    <div class="ts-stats">
+      <span class="ts-pill"><i class="dot ok"></i>已收纳 <b id="statTotal">0</b> 页</span>
+      <span class="ts-pill">⚡ 估算省 <b id="statRam">0 MB</b></span>
+      <button id="syncPill" class="sec small ts-pill-btn" title="配置本地目录实时同步">📁 本地目录：未绑定</button>
+    </div>
+    <div class="ts-top-acts">
+      <button id="btnStashWin" class="small">+ 收起当前窗口</button>
+      <button id="btnAiSort" class="sec small" title="需连接运行中的清影桌面端并配置大模型">✨ AI 智能分类</button>
+      <button id="btnDomainGroup" class="sec small">按域名归类</button>
+      <button id="btnTakeSnap" class="sec small">存窗口快照</button>
+      <button id="btnOpenIO" class="sec small">导出 / 导入文本</button>
+    </div>
+  </header>
+
+  <main class="ts-layout">
+    <!-- 左侧栏 -->
+    <aside class="ts-side">
+      <div class="ts-sec">
+        <div class="ts-sec-hd">智能视图</div>
+        <button class="ts-nav-btn on" data-view="all"><span>📚 全部标签</span><b id="cntAll">0</b></button>
+        <button class="ts-nav-btn" data-view="stale"><span>⏳ 积灰提醒 (<span id="staleDaysLbl">30</span>天+)</span><b id="cntStale" class="warn">0</b></button>
+        <button class="ts-nav-btn" data-view="snapshots"><span>🛡️ 自动会话快照</span><b id="cntSnaps">0</b></button>
+        <button class="ts-nav-btn" data-view="trash"><span>🗑️ 回收站</span><b id="cntTrash">0</b></button>
+      </div>
+
+      <div class="ts-sec">
+        <div class="ts-sec-hd">
+          <span>我的分类</span>
+          <button id="btnNewCat" class="ts-link-btn" type="button">+ 新建</button>
+        </div>
+        <div id="catList" class="ts-cat-list"></div>
+      </div>
+
+      <div class="ts-sec">
+        <div class="ts-sec-hd">
+          <span>标签筛选</span>
+          <button id="btnClearTag" class="ts-link-btn hidden" type="button">清除</button>
+        </div>
+        <div id="tagCloud" class="ts-tags"></div>
+      </div>
+
+      <details class="ts-sec ts-prefs">
+        <summary class="ts-sec-hd" style="cursor:pointer">⚙️ 偏好设置</summary>
+        <div class="ts-pref-body">
+          <label class="row"><input id="prefClose" type="checkbox" /> 收起后自动关闭标签页</label>
+          <label class="row"><input id="prefSkipPin" type="checkbox" /> 收起时跳过固定标签页</label>
+          <label class="row"><input id="prefSkipAud" type="checkbox" /> 收起时跳过播音标签页</label>
+          <label>积灰提醒天数
+            <input id="prefStaleDays" type="number" min="3" max="365" />
+          </label>
+          <label>自动快照间隔（分钟，0=关闭）
+            <input id="prefSnapMin" type="number" min="0" max="1440" />
+          </label>
+          <label>节流阈值（超过几页分批打开）
+            <input id="prefThrottle" type="number" min="2" max="50" />
+          </label>
+        </div>
+      </details>
+    </aside>
+
+    <!-- 主内容区 -->
+    <section class="ts-main">
+      <div class="card ts-toolbar">
+        <div class="ts-search-row">
+          <input id="searchInput" type="search" placeholder="搜索标题、网址、域名、备注或 #标签…" />
+          <select id="openModeSel" title="批量打开方式">
+            <option value="group">批量打开：还原为 Chrome 标签组</option>
+            <option value="current">批量打开：当前窗口（分批节流）</option>
+            <option value="newwin">批量打开：新建独立窗口</option>
+          </select>
+          <label class="row" style="margin:0;white-space:nowrap">
+            <input id="burnAfterOpen" type="checkbox" /> 打开后移出
+          </label>
+        </div>
+        <div id="batchBar" class="ts-batch-row">
+          <div class="row">
+            <label class="row" style="margin:0"><input id="selAll" type="checkbox" /> 全选当前</label>
+            <span id="selSummary" class="mute">共 0 项</span>
+          </div>
+          <div class="ts-batch-acts" id="normalBatchActs">
+            <button id="btnBatchOpen" class="small">▶ 批量打开</button>
+            <select id="batchMoveSel" style="width:auto;padding:4px 8px;font-size:12px">
+              <option value="">移动到分类…</option>
+            </select>
+            <button id="btnBatchCopyMd" class="sec small">复制为 Markdown</button>
+            <button id="btnDedupe" class="sec small">一键去重</button>
+            <button id="btnBatchDel" class="sec small">移入回收站</button>
+          </div>
+          <div class="ts-batch-acts hidden" id="trashBatchActs">
+            <button id="btnTrashRestore" class="small">恢复选中</button>
+            <button id="btnTrashEmpty" class="sec small">清空回收站</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="itemList" class="ts-list"></div>
+    </section>
+  </main>
+
+  <!-- 导出 / 导入 / 本地目录同步 弹窗 -->
+  <div id="ioModal" class="ts-modal hidden" role="dialog" aria-modal="true" aria-label="本地文本导出与导入">
+    <div class="ts-modal-card">
+      <div class="ts-modal-hd">
+        <b>📄 本地文本落盘 · 导出与导入</b>
+        <button id="btnCloseIO" class="sec small" type="button">关闭</button>
+      </div>
+      <div class="ts-io-grid">
+        <div class="ts-io-col">
+          <div id="fsSyncCard" class="card">
+            <div class="row spread">
+              <b>📁 本地目录实时同步</b>
+              <span id="fsStatusBadge" class="tag">未绑定</span>
+            </div>
+            <p class="mute" style="margin:0">绑定电脑上的任意文件夹（如 Obsidian 库或网盘同步目录），自动将各分类写入 <code>.md</code> 文本与 <code>index.json</code>。</p>
+            <div id="fsDirName" class="mono mute">尚未选择目录</div>
+            <div class="rowBtns" style="margin-top:4px">
+              <button id="btnPickDir" class="sec small" type="button">选择本地目录…</button>
+              <button id="btnSyncNow" class="small" type="button" disabled>立即同步</button>
+              <button id="btnUnbindDir" class="sec small hidden" type="button">解绑</button>
+            </div>
+            <label class="row" style="margin-top:4px"><input id="prefAutoSyncDir" type="checkbox" /> 在工作台修改后自动写入本地目录</label>
+          </div>
+
+          <div class="card" style="margin-top:12px">
+            <b>📥 一键导入外部数据</b>
+            <p class="mute" style="margin:0">自动识别 OneTab 纯文本（<code>URL | 标题</code>）、Markdown、浏览器书签 HTML、清影 JSON 或多行网址。</p>
+            <textarea id="importText" rows="6" placeholder="粘贴 OneTab 文本、Markdown、书签 HTML 或网址列表…"></textarea>
+            <div class="row spread">
+              <span id="importDetect" class="mute">等待输入或选择文件</span>
+              <div class="row" style="gap:6px">
+                <input id="importFile" type="file" accept=".md,.txt,.json,.html,.htm" class="hidden" />
+                <button id="btnImportFile" class="sec small" type="button">选择文件…</button>
+                <button id="btnDoImport" class="small" type="button">导入</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ts-io-col card">
+          <div class="row spread">
+            <b>导出文本实时预览</b>
+            <div class="chips" id="fmtTabs" style="margin:0">
+              <button type="button" data-fmt="md" aria-pressed="true">Markdown</button>
+              <button type="button" data-fmt="txt" aria-pressed="false">OneTab / TXT</button>
+              <button type="button" data-fmt="json" aria-pressed="false">JSON</button>
+              <button type="button" data-fmt="html" aria-pressed="false">书签 HTML</button>
+            </div>
+          </div>
+          <pre id="exportPreview" class="ts-pre"></pre>
+          <div class="row spread">
+            <span id="exportMeta" class="mute"></span>
+            <div class="row" style="gap:6px">
+              <button id="btnCopyExport" class="sec small" type="button">复制全部</button>
+              <button id="btnDlExport" class="small" type="button">下载文件</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑条目（备注 / 标签 / 分类）弹窗 -->
+  <div id="editModal" class="ts-modal hidden" role="dialog" aria-modal="true" aria-label="编辑标签信息">
+    <div class="ts-modal-card" style="max-width:480px">
+      <div class="ts-modal-hd">
+        <b>✏️ 编辑标签信息</b>
+        <button id="btnCloseEdit" class="sec small" type="button">关闭</button>
+      </div>
+      <label>标题<input id="editTitle" type="text" /></label>
+      <label>分类<select id="editCat"></select></label>
+      <label>标签（空格或逗号分隔）<input id="editTags" type="text" placeholder="例如：开源 ASR 精读" /></label>
+      <label>备注<textarea id="editNote" rows="3" placeholder="记录为什么收藏这一页…"></textarea></label>
+      <div class="rowBtns" style="margin-top:12px">
+        <button id="btnSaveEdit" type="button">保存修改</button>
+        <button id="btnCancelEdit" class="sec" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="shared.js"></script>
+  <script src="clean-link.js"></script>
+  <script src="tab-stash-logic.js"></script>
+  <script src="tab-stash-io.js"></script>
+  <script src="tabs-fs.js"></script>
+  <script src="tabs.js"></script>
+</body>
+</html>

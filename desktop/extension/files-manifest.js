@@ -25,6 +25,8 @@ const ccFiles = (() => {
     'media-sniff.js',
     'naming.js',
     'engines.js',
+    'tab-stash-logic.js',
+    'tab-stash-io.js',
     'later.js',
     'capture-plan.js',
     'trans-logic.js',
@@ -35,6 +37,7 @@ const ccFiles = (() => {
     'bg-capture.js',
     'bg-vcache.js',
     'bg-page.js',
+    'bg-tabstash.js',
     'bg-actions.js',
     'bg-menus.js',
   ]

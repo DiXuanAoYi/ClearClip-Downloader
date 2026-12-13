@@ -21,7 +21,7 @@ const FEATURES = [
   { id: 'loginAsk', group: 'link', name: '“需要登录”时询问是否同步 Cookie', desc: '确认后自动重试失败的任务', tag: '无页面注入', def: true },
   { id: 'progress', group: 'link', name: '图标角标 + 下载标签 + 完成通知', desc: '', tag: '无页面注入', def: true },
   { id: 'cleanLink', group: 'link', name: '发送前自动去掉追踪参数', desc: '', tag: '无页面注入', def: true },
-  { id: 'readLater', group: 'link', name: '稍后看', desc: '', tag: '无页面注入', def: true },
+  { id: 'readLater', group: 'link', name: '标签收纳与稍后看', desc: '分类收起标签页释放内存，支持批量节流打开、还原标签组、本地文本导出与目录同步', tag: '无页面注入', def: true },
 ]
 
 const FEATURE_GROUPS = { page: '页面工具', video: '播放增强', link: '与清影联动' }

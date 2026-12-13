@@ -17,7 +17,7 @@
     <nav id="tabs" role="tablist">
       <button role="tab" data-tab="discover" class="on">发现</button>
       <button role="tab" data-tab="downloads">下载 <span id="dlBadge" class="num hidden"></span></button>
-      <button role="tab" data-tab="later" id="tabLater" class="hidden">稍后看 <span id="laterBadge" class="num gray hidden"></span></button>
+      <button role="tab" data-tab="later" id="tabLater" class="hidden">标签收纳 <span id="laterBadge" class="num gray hidden"></span></button>
       <button role="tab" data-tab="audio">音效</button>
       <button role="tab" data-tab="tools">工具</button>
       <button role="tab" id="openSettings">设置</button>
@@ -70,10 +70,36 @@
     </section>
 
     <section id="v-later" class="view hidden">
-      <button id="laterSave">保存当前页，稍后再看</button>
-      <label>待看</label>
-      <div id="laterList"></div>
-      <div id="laterEmpty" class="mute hidden">还没有待看的页面。同一链接会自动去重。</div>
+      <div class="card stashBox">
+        <div class="row spread">
+          <span class="mute">存入分类</span>
+          <select id="stashCatSel" style="flex:1;min-width:0;padding:4px 8px;font-size:12px"></select>
+        </div>
+        <div class="row spread" style="font-size:11.5px">
+          <label class="row" style="margin:0"><input id="stashKeepOpen" type="checkbox" /> 仅保存，不关闭标签页</label>
+          <span id="stashSkipHint" class="mute" title="默认跳过固定标签页与正在播放声音的页面">🔒 跳过固定/播音页</span>
+        </div>
+      </div>
+      <button id="stashWinBtn">收起当前窗口全部标签</button>
+      <div class="rowBtns stashQuick">
+        <button id="laterSave" class="sec small" style="flex:1">仅当前页</button>
+        <button id="stashRightBtn" class="sec small" style="flex:1">右侧标签</button>
+        <button id="stashSelBtn" class="sec small" style="flex:1">已选标签</button>
+      </div>
+      <div class="row spread" style="margin-top:12px">
+        <span class="mute" style="font-size:12px">最近收纳的分类</span>
+        <a id="openStashWorkbench" class="lnk" href="#" style="font-size:12px">打开全屏工作台 →</a>
+      </div>
+      <div id="stashCatList"></div>
+      <details id="laterRecentBox" style="margin-top:10px">
+        <summary class="mute" style="cursor:pointer;font-size:12px">最近单条记录（快捷打开 / 下载）</summary>
+        <div id="laterList" style="margin-top:6px"></div>
+      </details>
+      <div id="laterEmpty" class="mute hidden" style="margin-top:8px">还没有收纳任何标签页。点上方按钮即可一键分类收起并释放内存。</div>
+      <div class="foot mute" style="font-size:11.5px">
+        <span id="stashMemFoot">自动清理追踪参数并去重</span>
+        <a id="stashExportQuick" class="lnk" href="#">导出 .md</a>
+      </div>
     </section>
 
     <section id="v-audio" class="view hidden">
@@ -304,6 +330,8 @@
   <script src="takeover.js"></script>
   <script src="sniff.js"></script>
   <script src="engines.js"></script>
+  <script src="tab-stash-logic.js"></script>
+  <script src="tab-stash-io.js"></script>
   <script src="later.js"></script>
   <script src="capture-plan.js"></script>
   <script src="content/video-logic.js"></script>

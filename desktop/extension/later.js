@@ -29,6 +29,10 @@ const laterSeen = (list, url, seen = true) => list.map((x) => (laterKey(x.url) =
 const laterUnseen = (list) => list.filter((x) => !x.seen).length
 
 async function getLater() {
+  if (typeof ccTabStash !== 'undefined') {
+    const st = await ccTabStash.loadState()
+    return st.items.map((it) => ({ url: it.url, title: it.title, icon: it.favIconUrl, at: it.createdAt, seen: it.seen }))
+  }
   const { later } = await api.storage.local.get('later')
   return Array.isArray(later) ? later : []
 }
@@ -37,7 +41,15 @@ const saveLater = (list) => api.storage.local.set({ later: list })
 
 /** 加进稍后看列表（发送前去掉追踪参数）。返回 { added, invalid }。 */
 async function addLater(item) {
-  const r = laterAdd(await getLater(), { ...item, url: await tidyUrl(item.url) })
+  const cleanUrl = typeof tidyUrl === 'function' ? await tidyUrl(item.url) : item.url
+  if (typeof ccTabStash !== 'undefined') {
+    const st = await ccTabStash.loadState()
+    const r = ccTabStash.addItems(st, [{ url: cleanUrl, title: item.title, favIconUrl: item.icon }], { catId: ccTabStash.INBOX_ID, dedupeMode: 'merge' })
+    if (r.invalid) return { added: false, invalid: true }
+    await ccTabStash.saveState(r.state)
+    return { added: r.added > 0, invalid: false }
+  }
+  const r = laterAdd(await getLater(), { ...item, url: cleanUrl })
   if (!r.invalid) await saveLater(r.list)
   return { added: r.added, invalid: !!r.invalid }
 }

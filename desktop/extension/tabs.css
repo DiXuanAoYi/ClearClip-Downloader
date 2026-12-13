@@ -1,0 +1,460 @@
+/* 清影标签收纳全屏工作台：复用 popup.css 的“冷钢深空 + 镜头琥珀”令牌，三栏/双栏响应式布局。 */
+
+body.ts-body {
+  width: auto;
+  max-width: 1380px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 0 20px 40px;
+}
+
+.ts-top {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.ts-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ts-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ts-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 12px;
+}
+
+.ts-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.ts-pill-btn {
+  border-radius: 999px !important;
+  padding: 4px 11px !important;
+}
+
+.ts-top-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ts-layout {
+  display: grid;
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .ts-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ts-side {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ts-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ts-sec + .ts-sec {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.ts-sec-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--mute);
+  padding: 0 4px 4px;
+}
+
+.ts-link-btn {
+  width: auto;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--acc);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ts-nav-btn {
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font-weight: 500;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+}
+
+.ts-nav-btn:hover {
+  background: var(--inset);
+  filter: none;
+}
+
+.ts-nav-btn.on {
+  background: var(--soft);
+  border-color: var(--accline);
+  color: var(--acc);
+  font-weight: 700;
+}
+
+.ts-nav-btn.drag-over {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+
+.ts-nav-btn b {
+  font-size: 11px;
+  color: var(--mute);
+  font-weight: 600;
+}
+
+.ts-nav-btn b.warn {
+  color: var(--acc);
+}
+
+.ts-cat-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ts-cat-row .ts-nav-btn {
+  flex: 1;
+  min-width: 0;
+}
+
+.ts-cat-row .ts-nav-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ts-cat-del {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 12px;
+  flex: none;
+}
+
+.ts-cat-del:hover {
+  color: var(--err);
+  border-color: var(--line2);
+  background: var(--inset);
+}
+
+.ts-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ts-tag-btn {
+  width: auto;
+  margin: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--mute);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.ts-tag-btn.on {
+  border-color: var(--accline);
+  background: var(--soft);
+  color: var(--acc);
+  font-weight: 700;
+}
+
+.ts-pref-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.ts-pref-body label {
+  margin-top: 4px;
+}
+
+.ts-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ts-toolbar {
+  gap: 10px;
+}
+
+.ts-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ts-search-row input[type="search"] {
+  flex: 1;
+  min-width: 200px;
+}
+
+.ts-search-row select {
+  width: auto;
+}
+
+.ts-batch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ts-batch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ts-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  padding: 10px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  transition: border-color .12s, background .12s;
+}
+
+.ts-item:hover {
+  border-color: var(--line2);
+}
+
+.ts-item.selected {
+  border-color: var(--acc);
+  background: color-mix(in srgb, var(--soft) 45%, var(--card));
+}
+
+.ts-item.dragging {
+  opacity: .45;
+}
+
+.ts-item.drag-over {
+  border-color: var(--cyan);
+}
+
+.ts-fav {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--acc);
+  overflow: hidden;
+}
+
+.ts-fav img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.ts-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ts-item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ts-item-link {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 13px;
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.ts-item-link:hover {
+  color: var(--acc);
+  text-decoration: underline;
+}
+
+.ts-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mute);
+}
+
+.ts-item-note {
+  font-size: 12px;
+  color: var(--mute);
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.ts-item-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ts-empty {
+  border: 1px dashed var(--line2);
+  border-radius: 14px;
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--mute);
+  background: var(--card);
+}
+
+/* 弹窗 Modal */
+.ts-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(6, 10, 18, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.ts-modal-card {
+  width: 100%;
+  max-width: 980px;
+  max-height: 90vh;
+  overflow: auto;
+  border: 1px solid var(--line2);
+  border-radius: 16px;
+  background: var(--bg);
+  padding: 16px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.ts-modal-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ts-io-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 14px;
+}
+
+@media (max-width: 780px) {
+  .ts-io-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ts-pre {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

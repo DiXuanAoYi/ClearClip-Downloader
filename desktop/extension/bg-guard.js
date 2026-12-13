@@ -146,6 +146,23 @@ const ccGuard = (() => {
     'cc-tr-clear': {},
     'cc-note': { needTab: true, fields: { text: S(LIMITS.NOTE) } },
     'cc-capture': { needTab: true },
+    'cc-tabstash': {
+      fields: {
+        op: req(S(32)),
+        scope: S(32),
+        catId: S(64),
+        closeAfter: B(),
+        skipPinned: B(),
+        skipAudible: B(),
+        mode: S(16),
+        groupTitle: S(64),
+        burnAfterOpen: B(),
+        reason: S(24),
+        hash: S(64),
+        itemIds: A(S(80), 500),
+        items: A(O({ id: S(80), url: S(LIMITS.URL), title: S(LIMITS.TITLE) }, { soft: true }), 500),
+      },
+    },
   }
 
   class Bad extends Error {}

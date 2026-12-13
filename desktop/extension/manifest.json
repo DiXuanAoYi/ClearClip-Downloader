@@ -25,6 +25,8 @@
       "media-sniff.js",
       "naming.js",
       "engines.js",
+      "tab-stash-logic.js",
+      "tab-stash-io.js",
       "later.js",
       "capture-plan.js",
       "trans-logic.js",
@@ -35,6 +37,7 @@
       "bg-capture.js",
       "bg-vcache.js",
       "bg-page.js",
+      "bg-tabstash.js",
       "bg-actions.js",
       "bg-menus.js",
       "background.js"
@@ -90,6 +93,12 @@
         "default": "Alt+D"
       },
       "description": "打开翻译窗（把选中的文字带进去）"
+    },
+    "stash-window": {
+      "description": "收起当前窗口全部标签页到清影标签收纳（可在浏览器扩展快捷键里绑定）"
+    },
+    "open-tab-stash": {
+      "description": "打开清影标签收纳全屏工作台（可在浏览器扩展快捷键里绑定）"
     }
   },
   "browser_specific_settings": {
